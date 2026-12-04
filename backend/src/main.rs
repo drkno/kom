@@ -1,4 +1,5 @@
 mod flux;
+mod influx;
 mod radar;
 mod types;
 
@@ -12,7 +13,6 @@ use axum::{
 use chrono::{DateTime, Local, NaiveTime, TimeDelta};
 use clap::Parser;
 use dotenvy::dotenv;
-use influxdb2::Client;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -27,6 +27,7 @@ use tower_http::timeout::TimeoutLayer;
 use tracing_subscriber::EnvFilter;
 
 use crate::flux::{build_monthly_flux, build_range_flux, query_flux, query_flux_month_records};
+use crate::influx::InfluxClient;
 use crate::radar::RadarCache;
 use crate::types::{HourRecordWithDerivedTypes, TodayDataWithDerivedTypes};
 
@@ -93,7 +94,7 @@ frame-ancestors 'none'";
 type MonthlyCache = Mutex<HashMap<(String, String), (Instant, serde_json::Value)>>;
 
 struct ServerState {
-    client: Client,
+    client: InfluxClient,
     bucket: String,
     coordinates: Coordinates,
     radar: Arc<RadarCache>,
@@ -109,7 +110,7 @@ enum ApiError {
     NoData,
 
     #[error("Influx query failed: {0}")]
-    Influx(#[from] influxdb2::RequestError),
+    Influx(#[from] influx::InfluxError),
 
     #[error("Upstream error: {0}")]
     Upstream(String),
@@ -367,7 +368,8 @@ async fn main() {
         "Connecting to InfluxDB server={} org={} bucket={}",
         config.influx_url, config.influx_org, config.influx_bucket
     );
-    let client = Client::new(config.influx_url, config.influx_org, config.influx_token);
+    let client = InfluxClient::new(&config.influx_url, &config.influx_org, &config.influx_token)
+        .expect("Failed to create InfluxDB client");
     let state = Arc::new(ServerState {
         client,
         bucket: config.influx_bucket,

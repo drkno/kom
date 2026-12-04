@@ -1,6 +1,5 @@
 use crate::types::{HourRecordFlux, MonthRecordFlux};
 use crate::{ApiError, ServerState};
-use influxdb2::models::Query as InfluxQuery;
 use std::sync::Arc;
 
 pub(crate) fn build_range_flux(bucket: &str, start: &str, end: &str) -> String {
@@ -56,13 +55,7 @@ pub(crate) async fn query_flux(
     state: &Arc<ServerState>,
     flux: &str,
 ) -> Result<Vec<HourRecordFlux>, ApiError> {
-    let query = InfluxQuery::new(flux.to_owned());
-    let result = state.client.query::<HourRecordFlux>(Some(query)).await;
-
-    match result {
-        Ok(value) => Ok(value),
-        Err(err) => Err(ApiError::Influx(err)),
-    }
+    Ok(state.client.query(flux).await?)
 }
 
 pub(crate) fn build_monthly_flux(bucket: &str, start: &str, end: &str) -> String {
@@ -202,11 +195,5 @@ pub(crate) async fn query_flux_month_records(
     state: &Arc<ServerState>,
     flux: &str,
 ) -> Result<Vec<MonthRecordFlux>, ApiError> {
-    let query = InfluxQuery::new(flux.to_owned());
-    let result = state.client.query::<MonthRecordFlux>(Some(query)).await;
-
-    match result {
-        Ok(value) => Ok(value),
-        Err(err) => Err(ApiError::Influx(err)),
-    }
+    Ok(state.client.query(flux).await?)
 }

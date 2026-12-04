@@ -1,0 +1,10 @@
+# Configuration for `cargo audit` (run from backend/ in .github/workflows/audit.yml).
+
+[advisories]
+ignore = [
+    # chrono is unmaintained (informational, no known vulnerability).
+    # It is used directly by kom and by the `sunrise` crate's public API, so
+    # replacing it means migrating to jiff/time and replacing `sunrise` too.
+    # Revisit if a real vulnerability is published or `sunrise` moves off chrono.
+    "RUSTSEC-2026-0543",
+]

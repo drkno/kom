@@ -1,9 +1,9 @@
 use chrono::{DateTime, FixedOffset};
-use influxdb2::FromDataPoint;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize, Deserialize, Clone, FromDataPoint)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub(crate) struct HourRecordFlux {
+    #[serde(alias = "_time")]
     pub(crate) time: DateTime<FixedOffset>,
     pub(crate) tempc: f64,
     pub(crate) tempinc: f64,
@@ -61,8 +61,9 @@ pub(crate) struct TodayDataWithDerivedTypes {
     pub(crate) feelslikein: f64,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, FromDataPoint)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub(crate) struct MonthRecordFlux {
+    #[serde(alias = "_time")]
     pub(crate) time: DateTime<FixedOffset>,
     pub(crate) humidity: f64,
     pub(crate) humidity_absolute_max: f64,
