@@ -5,7 +5,7 @@ RUN apk add --no-cache musl-dev openssl-dev openssl-libs-static pkgconfig git bu
 RUN cargo fetch --locked
 RUN cargo build --release --locked --target x86_64-unknown-linux-musl
 
-FROM node:24-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c AS react-builder
+FROM node:26-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS react-builder
 WORKDIR /frontend
 COPY ./frontend /frontend
 RUN rm /usr/local/bin/yarn* && \
