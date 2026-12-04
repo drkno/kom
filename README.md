@@ -39,14 +39,17 @@ services:
         container_name: ecowitt_listener
         image: bentasker12/ecowitt_listener:latest
         ports:
-            # configure your WS69 to post data to this port
-            - 3001:8090
+            # Configure your WS69 to post data to this port. The listener has
+            # no authentication, so anyone who can reach it can write readings.
+            # Bind it to your LAN address only, never 0.0.0.0 / the internet.
+            - ${LAN_IP}:3001:8090
         depends_on:
             - influxdb
         environment:
             - INFLUX_URL=http://influxdb:8086
             - INFLUX_BUCKET=${INFLUXDB_BUCKET}
-            - INFLUX_TOKEN=${INFLUXDB_TOKEN}
+            # Write token for the weather bucket
+            - INFLUX_TOKEN=${INFLUXDB_WRITE_TOKEN}
             - INFLUX_ORG=${INFLUXDB_ORG}
             - SPEED_KPH=yes
             - TEMP_C=yes
@@ -65,14 +68,30 @@ services:
         environment:
             - INFLUX_URL=http://influxdb:8086
             - INFLUX_BUCKET=${INFLUXDB_BUCKET}
-            - INFLUX_TOKEN=${INFLUXDB_TOKEN}
+            # Read-only token for the weather bucket; KOM never writes
+            - INFLUX_TOKEN=${INFLUXDB_READ_TOKEN}
             - INFLUX_ORG=${INFLUXDB_ORG}
             - TZ=${TZ}
             - LAT=${LAT}
             - LONG=${LONG}
-            - PORTNUMBER=${PORTNUMBER}
         restart: unless-stopped
 ```
+
+### Security notes
+
+- **Use separate, least-privilege InfluxDB tokens.** Give the listener a token
+  that can only write to the weather bucket, and KOM a token that can only read
+  it. That way a leaked KOM token can't alter or delete data:
+
+  ```sh
+  influx auth create --org "$INFLUXDB_ORG" --write-bucket "$BUCKET_ID" --description ecowitt_listener
+  influx auth create --org "$INFLUXDB_ORG" --read-bucket "$BUCKET_ID" --description kom
+  ```
+
+- **Don't expose the listener or InfluxDB to the internet.** Only KOM's port
+  needs to be public. Ideally put it behind a reverse proxy that terminates TLS.
+- KOM runs as an unprivileged user (`65534`) and listens on port 5000 inside the
+  container.
 
 ## Manually starting
 

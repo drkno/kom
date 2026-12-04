@@ -41,7 +41,8 @@ const StatsTab: React.FC = () => {
     // Local editing state
     const [editYearRange, setEditYearRange] = useState<YearRange>(yearRange);
 
-    const isValid = editYearRange.start <= editYearRange.end;
+    // At most 11 calendar years; must match MAX_MONTHLY_RANGE in backend/src/main.rs.
+    const isValid = editYearRange.start <= editYearRange.end && editYearRange.end - editYearRange.start <= 10;
 
     const handleApply = () => {
         if (isValid) {

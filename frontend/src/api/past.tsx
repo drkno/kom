@@ -50,6 +50,9 @@ const loadPastDataForRange = async (start: Temporal.Instant, end: Temporal.Insta
     url.searchParams.set('start', start.toZonedDateTimeISO(Temporal.Now.timeZoneId()).toString({ timeZoneName: 'never' }));
     url.searchParams.set('end', end.toZonedDateTimeISO(Temporal.Now.timeZoneId()).toString({ timeZoneName: 'never' }));
     const res = await fetch(url.toString());
+    if (!res.ok) {
+        throw new Error(`Past data request failed: ${res.status}`);
+    }
     return (await res.json())
         .map(normaliseHourRecord);
 };

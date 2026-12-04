@@ -75,6 +75,9 @@ const loadMonthlyDataForRange = async (start: Temporal.ZonedDateTime, end: Tempo
     url.searchParams.set('start', start.toString({ timeZoneName: 'never' }));
     url.searchParams.set('end', end.toString({ timeZoneName: 'never' }));
     const res = await fetch(url.toString());
+    if (!res.ok) {
+        throw new Error(`Monthly data request failed: ${res.status}`);
+    }
     return (await res.json())
         .map(normaliseMonthRecord);
 };

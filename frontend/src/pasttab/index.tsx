@@ -35,7 +35,9 @@ const PastTab: React.FC = () => {
     // Local editing state
     const [editRange, setEditRange] = useState(range);
 
-    const isValid = Temporal.Instant.compare(editRange.start, editRange.end) <= 0;
+    // Must match MAX_PAST_RANGE in backend/src/main.rs.
+    const isValid = Temporal.Instant.compare(editRange.start, editRange.end) <= 0
+        && Temporal.Instant.compare(editRange.end, editRange.start.add({ hours: 92 * 24 })) <= 0;
 
     const handleApply = () => {
         if (isValid) {

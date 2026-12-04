@@ -18,6 +18,9 @@ const RADAR_ID: &str = "IDR713"; // 128km Sydney (Terrey Hills)
 const OVERLAY_NAMES: [&str; 3] = ["background", "topography", "locations"];
 const MAX_FRAMES: usize = 6;
 const CACHE_TTL: Duration = Duration::from_secs(3 * 60);
+/// Radar PNGs are typically tens of KB; anything far larger is not a frame.
+const MAX_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RadarManifest {
@@ -34,6 +37,9 @@ struct CachedImage {
 pub struct RadarCache {
     manifest: Mutex<Option<(Instant, RadarManifest)>>,
     images: Mutex<HashMap<String, CachedImage>>,
+    /// Held for the duration of a refresh so concurrent requests share one
+    /// FTP session instead of each opening their own.
+    refresh: tokio::sync::Mutex<()>,
 }
 
 impl Default for RadarCache {
@@ -41,6 +47,7 @@ impl Default for RadarCache {
         Self {
             manifest: Mutex::new(None),
             images: Mutex::new(HashMap::new()),
+            refresh: tokio::sync::Mutex::new(()),
         }
     }
 }
@@ -68,14 +75,23 @@ async fn fetch_file(stream: &mut AsyncFtpStream, dir: &str, name: &str) -> Resul
         .await
         .map_err(|e| format!("Failed to download {name}: {e}"))?;
     let mut bytes = Vec::new();
-    transfer
+    (&mut transfer)
+        .take(MAX_IMAGE_BYTES + 1)
         .read_to_end(&mut bytes)
         .await
         .map_err(|e| format!("Failed to read {name}: {e}"))?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        // Abandon the session rather than finishing an oversized transfer.
+        return Err(format!("{name} exceeds {MAX_IMAGE_BYTES} bytes"));
+    }
     transfer
         .finish()
         .await
         .map_err(|e| format!("Failed to finish transfer of {name}: {e}"))?;
+    // FTP is unauthenticated plaintext, so only re-serve what is really a PNG.
+    if !bytes.starts_with(PNG_SIGNATURE) {
+        return Err(format!("{name} is not a PNG"));
+    }
     Ok(bytes)
 }
 
@@ -101,13 +117,41 @@ async fn list_frame_names(stream: &mut AsyncFtpStream) -> Result<Vec<String>, St
 }
 
 impl RadarCache {
+    fn cached_manifest(&self, max_age: Option<Duration>) -> Option<RadarManifest> {
+        let guard = self.manifest.lock().unwrap();
+        let (fetched_at, cached) = guard.as_ref()?;
+        match max_age {
+            Some(max_age) if fetched_at.elapsed() >= max_age => None,
+            _ => Some(cached.clone()),
+        }
+    }
+
     pub async fn manifest(&self) -> Result<RadarManifest, String> {
-        if let Some((fetched_at, cached)) = self.manifest.lock().unwrap().as_ref() {
-            if fetched_at.elapsed() < CACHE_TTL {
-                return Ok(cached.clone());
-            }
+        if let Some(cached) = self.cached_manifest(Some(CACHE_TTL)) {
+            return Ok(cached);
         }
 
+        let _refreshing = self.refresh.lock().await;
+        // Another request may have refreshed while we waited for the lock.
+        if let Some(cached) = self.cached_manifest(Some(CACHE_TTL)) {
+            return Ok(cached);
+        }
+
+        match self.refresh_manifest().await {
+            Ok(fresh) => Ok(fresh),
+            Err(e) => match self.cached_manifest(None) {
+                // Serve stale frames rather than nothing, and retry next TTL.
+                Some(stale) => {
+                    eprintln!("radar: refresh failed, serving stale manifest: {e}");
+                    *self.manifest.lock().unwrap() = Some((Instant::now(), stale.clone()));
+                    Ok(stale)
+                }
+                None => Err(e),
+            },
+        }
+    }
+
+    async fn refresh_manifest(&self) -> Result<RadarManifest, String> {
         let mut stream = connect().await?;
         let frames = list_frame_names(&mut stream).await?;
         if frames.is_empty() {
@@ -127,13 +171,20 @@ impl RadarCache {
             if self.images.lock().unwrap().contains_key(overlay) {
                 continue;
             }
-            match fetch_file(&mut stream, OVERLAYS_DIR, &format!("{RADAR_ID}.{overlay}.png")).await
+            match fetch_file(
+                &mut stream,
+                OVERLAYS_DIR,
+                &format!("{RADAR_ID}.{overlay}.png"),
+            )
+            .await
             {
                 Ok(bytes) => {
-                    self.images
-                        .lock()
-                        .unwrap()
-                        .insert(overlay.to_string(), CachedImage { bytes: std::sync::Arc::new(bytes) });
+                    self.images.lock().unwrap().insert(
+                        overlay.to_string(),
+                        CachedImage {
+                            bytes: std::sync::Arc::new(bytes),
+                        },
+                    );
                 }
                 Err(e) => eprintln!("radar: failed to fetch overlay {overlay}: {e}"),
             }
@@ -144,10 +195,12 @@ impl RadarCache {
             }
             match fetch_file(&mut stream, FRAMES_DIR, frame).await {
                 Ok(bytes) => {
-                    self.images
-                        .lock()
-                        .unwrap()
-                        .insert(frame.clone(), CachedImage { bytes: std::sync::Arc::new(bytes) });
+                    self.images.lock().unwrap().insert(
+                        frame.clone(),
+                        CachedImage {
+                            bytes: std::sync::Arc::new(bytes),
+                        },
+                    );
                 }
                 Err(e) => eprintln!("radar: failed to fetch frame {frame}: {e}"),
             }
@@ -168,6 +221,10 @@ impl RadarCache {
     }
 
     pub fn image(&self, name: &str) -> Option<std::sync::Arc<Vec<u8>>> {
-        self.images.lock().unwrap().get(name).map(|c| c.bytes.clone())
+        self.images
+            .lock()
+            .unwrap()
+            .get(name)
+            .map(|c| c.bytes.clone())
     }
 }

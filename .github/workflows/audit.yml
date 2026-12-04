@@ -1,0 +1,43 @@
+name: Dependency audit
+on:
+    push:
+        branches:
+            - main
+    pull_request:
+    schedule:
+        # Weekly, so new advisories against unchanged dependencies are caught.
+        - cron: '0 20 * * 0'
+    workflow_dispatch:
+permissions:
+    contents: read
+jobs:
+    backend:
+        name: cargo audit
+        runs-on: ubuntu-latest
+        steps:
+          - name: Check out the repo
+            uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+            with:
+                persist-credentials: false
+          - name: Install cargo-audit
+            run: cargo install cargo-audit --locked --version 0.23.0
+          - name: Audit Rust dependencies
+            working-directory: backend
+            run: cargo audit --deny warnings
+    frontend:
+        name: yarn npm audit
+        runs-on: ubuntu-latest
+        steps:
+          - name: Check out the repo
+            uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+            with:
+                persist-credentials: false
+          - name: Set up Node
+            uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+            with:
+                node-version: 24
+          - name: Audit JavaScript dependencies
+            working-directory: frontend
+            run: |
+                npm install -g corepack@0.36.0
+                corepack yarn npm audit --all --recursive --severity moderate

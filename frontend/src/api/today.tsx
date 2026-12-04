@@ -27,6 +27,9 @@ const mockValuesForTesting: TodayData = {
 
 const loadToday = async(): Promise<TodayData> => {
     const response = await fetch('/api/today');
+    if (!response.ok) {
+        throw new Error(`Today data request failed: ${response.status}`);
+    }
     return normaliseTodayData(await response.json());
 };
 
