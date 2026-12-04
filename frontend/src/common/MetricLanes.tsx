@@ -1,0 +1,187 @@
+import React from 'react';
+import type { Temporal } from 'temporal-polyfill';
+import type { HourRecord } from '../api';
+import { INDOOR_COLOURS, INDOOR_SOURCES, indoorLabel } from '../api/indoor.tsx';
+import { lastValue, seriesMax, seriesMin, seriesSum, toSlots, type Series } from '../api/series.tsx';
+import HoverChart, { type ChartLine, type ChartTick } from './HoverChart.tsx';
+import { fmt, windName } from '../util/weather.tsx';
+
+export type MetricKey = 'temp' | 'rain' | 'wind' | 'humidity' | 'uv' | 'solar';
+
+export interface Comparison {
+    records: HourRecord[] | null;
+    start: Temporal.Instant;
+    label: string;
+    loading: boolean;
+}
+
+interface Props {
+    records: HourRecord[];
+    start: Temporal.Instant;
+    labels: string[];
+    ticks: ChartTick[];
+    nights: [number, number][];
+    nowFrac?: number | null;
+    /** 'now' shows the latest reading on each lane; 'range' shows the spread. */
+    summary: 'now' | 'range';
+    comparison: Comparison | null;
+    compared: ReadonlySet<MetricKey>;
+    onToggleCompare: (key: MetricKey) => void;
+    /** Overrides for the value shown on a lane's right, e.g. today's rain total. */
+    headline?: Partial<Record<MetricKey, string>>;
+}
+
+interface Metric {
+    key: MetricKey;
+    label: string;
+    /** Name of the main series in the tooltip. */
+    mainName: string;
+    color: string;
+    unit: string;
+    places: number;
+    height: number;
+    zeroBase?: boolean;
+    legend?: string;
+    main: (r: HourRecord) => number | undefined;
+    extras?: (records: HourRecord[], slot: (pick: (r: HourRecord) => number | undefined) => Series) => ChartLine[];
+}
+
+const indoorLines = (
+    slot: (pick: (r: HourRecord) => number | undefined) => Series,
+    pickFor: (source: typeof INDOOR_SOURCES[number]) => ((r: HourRecord) => number | undefined) | undefined,
+    unit: string,
+    places: number,
+): ChartLine[] => INDOOR_SOURCES.flatMap((source, i) => {
+    const pick = pickFor(source);
+    return pick ? [{
+        name: indoorLabel(source), color: INDOOR_COLOURS[i % INDOOR_COLOURS.length], unit, places,
+        values: slot(pick), dash: '5 4', width: 1.5,
+    }] : [];
+});
+
+const METRICS: Metric[] = [
+    {
+        key: 'temp', label: 'Temperature', mainName: 'Outside', color: 'var(--c-temp)', unit: '°', places: 1, height: 190,
+        legend: 'Outside · feels like (dashed) · inside (grey)',
+        main: r => r.tempc,
+        extras: (_records, slot) => [
+            { name: 'Feels like', color: 'var(--c-feels)', unit: '°', places: 1, values: slot(r => r.feelslike), dash: '4 3', width: 1.5 },
+            ...indoorLines(slot, s => s.hourly.temp, '°', 1),
+        ],
+    },
+    { key: 'rain', label: 'Rain', mainName: 'Rain', color: 'var(--c-rain)', unit: ' mm', places: 1, height: 64, zeroBase: true, main: r => r.totalrainmm },
+    {
+        key: 'wind', label: 'Wind', mainName: 'Speed', color: 'var(--c-wind)', unit: ' kph', places: 0, height: 64, zeroBase: true,
+        legend: 'Speed · gusts (dashed)',
+        main: r => r.windspeedkph,
+        extras: (_records, slot) => [
+            { name: 'Gusts', color: 'var(--c-wind)', unit: ' kph', places: 0, values: slot(r => r.windgustkph), dash: '3 3', width: 1.25 },
+        ],
+    },
+    {
+        key: 'humidity', label: 'Humidity', mainName: 'Outside', color: 'var(--c-humidity)', unit: '%', places: 0, height: 64,
+        legend: 'Outside · inside (dashed)',
+        main: r => r.humidity,
+        extras: (_records, slot) => indoorLines(slot, s => s.hourly.humidity, '%', 0),
+    },
+    { key: 'uv', label: 'UV index', mainName: 'UV index', color: 'var(--c-uv)', unit: '', places: 0, height: 64, zeroBase: true, main: r => r.uv },
+    { key: 'solar', label: 'Solar', mainName: 'Solar', color: 'var(--c-solar)', unit: ' W/m²', places: 0, height: 64, zeroBase: true, main: r => r.solarradiation },
+];
+
+const MetricLanes: React.FC<Props> = ({
+    records, start, labels, ticks, nights, nowFrac, summary, comparison, compared, onToggleCompare, headline = {},
+}) => {
+    const slots = labels.length;
+    const slot = (pick: (r: HourRecord) => number | undefined) => toSlots(records, start, slots, pick);
+    const latestWindDir = [...records].reverse().find(r => r.winddir != null)?.winddir;
+
+    return (
+        <div>
+            {METRICS.map((metric, index) => {
+                const main = slot(metric.main);
+                const isCompared = compared.has(metric.key);
+                const compareSeries = isCompared && comparison?.records
+                    ? toSlots(comparison.records, comparison.start, slots, metric.main)
+                    : null;
+
+                const lines: ChartLine[] = [
+                    { name: metric.mainName, color: metric.color, unit: metric.unit, places: metric.places, values: main, area: true, width: 2.5 },
+                    ...(metric.extras?.(records, slot) ?? []),
+                ];
+                if (compareSeries && comparison) {
+                    lines.push({ name: comparison.label, color: 'var(--cmp-line)', unit: metric.unit, places: metric.places, values: compareSeries, dash: '2 3', width: 2 });
+                }
+
+                const latest = lastValue(main);
+                let value: string;
+                if (headline[metric.key]) {
+                    value = headline[metric.key] as string;
+                } else if (summary === 'now') {
+                    value = latest == null ? '--' : `${fmt(latest, metric.places)}${metric.unit}`;
+                    if (metric.key === 'wind' && latest != null) value += ` ${windName(latestWindDir)}`;
+                } else if (metric.key === 'rain') {
+                    value = `${fmt(seriesSum(main), 1)} mm total`;
+                } else {
+                    const lo = seriesMin(main);
+                    const hi = seriesMax(main);
+                    value = lo == null || hi == null ? '--' : `${fmt(lo, metric.places)}–${fmt(hi, metric.places)}${metric.unit}`;
+                }
+
+                let delta: string | null = null;
+                if (isCompared && comparison) {
+                    if (comparison.loading) {
+                        delta = 'Loading…';
+                    } else if (compareSeries) {
+                        let i = main.length - 1;
+                        while (i >= 0 && (main[i] == null || compareSeries[i] == null)) i--;
+                        if (i < 0) {
+                            delta = `No data for ${comparison.label.toLowerCase()}`;
+                        } else {
+                            const d = (main[i] as number) - (compareSeries[i] as number);
+                            const rounded = Number(d.toFixed(metric.places));
+                            const arrow = rounded > 0 ? '▲' : rounded < 0 ? '▼' : '=';
+                            delta = `${arrow} ${fmt(Math.abs(rounded), metric.places)}${metric.unit} vs ${comparison.label.toLowerCase()}`;
+                        }
+                    }
+                }
+
+                return (
+                    <section key={metric.key} className="lane" aria-label={metric.label}>
+                        <div className="lane__head">
+                            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 14px' }}>
+                                <h3 className="lane__name"><span className="lane__swatch" style={{ background: metric.color }} />{metric.label}</h3>
+                                {metric.legend && <span className="lane__legend">{metric.legend}</span>}
+                            </div>
+                            <div className="lane__right">
+                                {delta && <span className="lane__delta">{delta}</span>}
+                                <span className="lane__now">{value}</span>
+                                {comparison && (
+                                    <button
+                                        type="button"
+                                        className="chip-btn"
+                                        aria-pressed={isCompared}
+                                        onClick={() => onToggleCompare(metric.key)}
+                                    >
+                                        Compare
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                        <HoverChart
+                            lines={lines}
+                            labels={labels}
+                            ticks={index === 0 || index === METRICS.length - 1 ? ticks : undefined}
+                            nights={nights}
+                            nowFrac={nowFrac}
+                            height={metric.height}
+                            zeroBase={metric.zeroBase}
+                            ariaLabel={`${metric.label} chart`}
+                        />
+                    </section>
+                );
+            })}
+        </div>
+    );
+};
+
+export default MetricLanes;

@@ -1,0 +1,250 @@
+import React, { useCallback, useMemo, useState } from 'react';
+import type { Series } from '../api/series.tsx';
+
+export interface ChartLine {
+    name: string;
+    color: string;
+    unit: string;
+    values: Series;
+    places?: number;
+    dash?: string;
+    width?: number;
+    area?: boolean;
+}
+
+export interface ChartBars {
+    name: string;
+    color: string;
+    unit: string;
+    values: Series;
+    places?: number;
+}
+
+export interface ChartTick {
+    label: string;
+    index: number;
+}
+
+interface Props {
+    lines: ChartLine[];
+    bars?: ChartBars;
+    /** One label per slot; used in the hover tooltip. */
+    labels: string[];
+    ticks?: ChartTick[];
+    nights?: [number, number][];
+    /** Fraction across the chart for the "now" marker, if any. */
+    nowFrac?: number | null;
+    height: number;
+    zeroBase?: boolean;
+    ariaLabel: string;
+}
+
+const W = 1000;
+
+const fmtValue = (value: number, places: number) => value.toFixed(places);
+
+/** Splits a series at gaps so lines don't bridge missing hours. */
+const segments = (values: Series): { index: number; value: number }[][] => {
+    const result: { index: number; value: number }[][] = [];
+    let current: { index: number; value: number }[] = [];
+    values.forEach((value, index) => {
+        if (value == null) {
+            if (current.length) result.push(current);
+            current = [];
+        } else {
+            current.push({ index, value });
+        }
+    });
+    if (current.length) result.push(current);
+    return result;
+};
+
+const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], nowFrac = null, height, zeroBase, ariaLabel }) => {
+    const [hover, setHover] = useState<number | null>(null);
+    const slots = labels.length;
+    const last = Math.max(1, slots - 1);
+    const X = useCallback((i: number) => (i / last) * W, [last]);
+
+    const geometry = useMemo(() => {
+        const all = lines.flatMap(line => line.values.filter((v): v is number => v != null));
+        let lo = all.length ? Math.min(...all) : 0;
+        let hi = all.length ? Math.max(...all) : 1;
+        if (zeroBase) lo = Math.min(0, lo);
+        if (hi === lo) hi = lo + 1;
+        const pad = (hi - lo) * 0.12;
+        if (!zeroBase) lo -= pad;
+        hi += pad;
+        const top = 10;
+        const bottom = bars ? height * 0.3 : 8;
+        const Y = (v: number) => height - bottom - ((v - lo) / (hi - lo)) * (height - bottom - top);
+
+        const paths = lines.map(line => segments(line.values).map(seg => ({
+            line: seg.map(p => `${X(p.index).toFixed(1)},${Y(p.value).toFixed(1)}`).join(' '),
+            area: `${X(seg[0].index).toFixed(1)},${height} ${seg.map(p => `${X(p.index).toFixed(1)},${Y(p.value).toFixed(1)}`).join(' ')} ${X(seg[seg.length - 1].index).toFixed(1)},${height}`,
+        })));
+
+        let barRects: { x: number; y: number; w: number; h: number }[] = [];
+        if (bars) {
+            const barMax = Math.max(0.5, ...bars.values.filter((v): v is number => v != null));
+            const barWidth = Math.max(1, (W / last) * 0.6);
+            barRects = bars.values.flatMap((v, i) => {
+                if (v == null || v <= 0) return [];
+                const h = (v / barMax) * height * 0.26;
+                return [{ x: X(i) - barWidth / 2, y: height - h, w: barWidth, h }];
+            });
+        }
+        const span = hi - lo;
+        const places = span > 30 ? 0 : 1;
+        const yLabels = [0.25, 0.75].map(f => ({
+            top: ((top + (height - bottom - top) * f) / height) * 100,
+            text: fmtValue(hi - span * f, places) + (lines[0]?.unit.trim() === '°' ? '°' : ''),
+        }));
+        return { Y, paths, barRects, yLabels, grid: [0.25, 0.5, 0.75].map(f => top + (height - bottom - top) * f) };
+    }, [lines, bars, height, zeroBase, X, last]);
+
+    const lastIndexWithData = useMemo(() => {
+        let max = -1;
+        for (const series of [...lines.map(l => l.values), ...(bars ? [bars.values] : [])]) {
+            series.forEach((v, i) => { if (v != null && i > max) max = i; });
+        }
+        return max;
+    }, [lines, bars]);
+
+    const setFromPointer = (event: React.PointerEvent<HTMLDivElement>) => {
+        const rect = event.currentTarget.getBoundingClientRect();
+        const index = Math.round(((event.clientX - rect.left) / rect.width) * last);
+        setHover(Math.max(0, Math.min(Math.max(0, lastIndexWithData), index)));
+    };
+
+    const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+        const current = hover ?? lastIndexWithData;
+        const step = event.shiftKey ? 6 : 1;
+        if (event.key === 'ArrowLeft') {
+            setHover(Math.max(0, current - step));
+            event.preventDefault();
+        } else if (event.key === 'ArrowRight') {
+            setHover(Math.min(lastIndexWithData, current + step));
+            event.preventDefault();
+        } else if (event.key === 'Escape') {
+            setHover(null);
+        }
+    };
+
+    const hoverX = hover != null ? X(hover) / 10 : 0;
+    const tipOnLeft = hoverX > 62;
+    const rows = hover == null ? [] : [
+        ...lines.filter(l => l.values[hover] != null).map(l => ({
+            key: l.name, name: l.name, color: l.color, swatch: 'line' as const,
+            value: fmtValue(l.values[hover] as number, l.places ?? 1) + l.unit,
+        })),
+        ...(bars && bars.values[hover] != null ? [{
+            key: bars.name, name: bars.name, color: bars.color, swatch: 'bar' as const,
+            value: fmtValue(bars.values[hover] as number, bars.places ?? 1) + bars.unit,
+        }] : []),
+    ];
+
+    return (
+        <div className="chart">
+            <div className="chart__plot" style={{ height }}>
+                <svg className="chart__svg" viewBox={`0 0 ${W} ${height}`} preserveAspectRatio="none" aria-hidden="true">
+                    {nights.map(([from, to], i) => (
+                        <rect key={i} x={from * W} y={0} width={Math.max(0, (to - from) * W)} height={height} style={{ fill: 'var(--night)' }} />
+                    ))}
+                    {geometry.grid.map((y, i) => (
+                        <line key={i} x1={0} x2={W} y1={y} y2={y} style={{ stroke: 'var(--grid)' }} strokeWidth={1} vectorEffect="non-scaling-stroke" />
+                    ))}
+                    {bars && geometry.barRects.map((r, i) => (
+                        <rect key={i} x={r.x} y={r.y} width={r.w} height={r.h} style={{ fill: bars.color }} />
+                    ))}
+                    {lines.map((line, li) => line.area && geometry.paths[li].map((seg, si) => (
+                        <polygon key={`a${li}-${si}`} points={seg.area} style={{ fill: line.color }} opacity={0.12} />
+                    )))}
+                    {lines.map((line, li) => geometry.paths[li].map((seg, si) => (
+                        <polyline
+                            key={`l${li}-${si}`}
+                            points={seg.line}
+                            fill="none"
+                            style={{ stroke: line.color }}
+                            strokeWidth={line.width ?? 2}
+                            strokeDasharray={line.dash}
+                            strokeLinejoin="round"
+                            vectorEffect="non-scaling-stroke"
+                        />
+                    )))}
+                </svg>
+                {geometry.yLabels.map((label, i) => (
+                    <div key={i} className="chart__ylabel" style={{ top: `${label.top}%` }}>{label.text}</div>
+                ))}
+                {nowFrac != null && nowFrac >= 0 && nowFrac < 1 && <div className="chart__now" style={{ left: `${nowFrac * 100}%` }} />}
+                {hover != null && (
+                    <>
+                        <div className="chart__cross" style={{ left: `${hoverX}%` }} />
+                        {lines.filter(l => l.values[hover] != null).map(l => (
+                            <div
+                                key={l.name}
+                                className="chart__dot"
+                                style={{
+                                    left: `${hoverX}%`,
+                                    top: `${(geometry.Y(l.values[hover] as number) / height) * 100}%`,
+                                    background: l.color,
+                                    boxShadow: `0 0 0 1px ${l.color}`,
+                                }}
+                            />
+                        ))}
+                        <div
+                            className="chart__tip"
+                            style={tipOnLeft
+                                ? { right: `${100 - hoverX}%`, marginRight: 12 }
+                                : { left: `${hoverX}%`, marginLeft: 12 }}
+                        >
+                            <div className="chart__tip-title">{labels[hover]}</div>
+                            {rows.length === 0 && <div className="muted">No data</div>}
+                            {rows.map(row => (
+                                <div key={row.key} className="chart__tip-row">
+                                    <span>
+                                        <span style={row.swatch === 'line'
+                                            ? { width: 10, height: 3, borderRadius: 2, background: row.color }
+                                            : { width: 8, height: 8, background: row.color }} />
+                                        {row.name}
+                                    </span>
+                                    <b>{row.value}</b>
+                                </div>
+                            ))}
+                        </div>
+                    </>
+                )}
+                <div
+                    className="chart__capture"
+                    role="group"
+                    tabIndex={0}
+                    aria-label={`${ariaLabel}. Hover, touch, or use the arrow keys to read values.`}
+                    onPointerMove={setFromPointer}
+                    onPointerDown={setFromPointer}
+                    onPointerLeave={() => setHover(null)}
+                    onBlur={() => setHover(null)}
+                    onKeyDown={onKeyDown}
+                />
+                <div className="visually-hidden" aria-live="polite">
+                    {hover != null ? `${labels[hover]}: ${rows.map(r => `${r.name} ${r.value}`).join(', ')}` : ''}
+                </div>
+            </div>
+            {ticks && ticks.length > 0 && (
+                <div className="chart__ticks" aria-hidden="true">
+                    {ticks.map(tick => (
+                        <span
+                            key={`${tick.index}-${tick.label}`}
+                            style={{
+                                left: `${(X(tick.index) / W) * 100}%`,
+                                transform: tick.index === 0 ? 'none' : tick.index >= last ? 'translateX(-100%)' : 'translateX(-50%)',
+                            }}
+                        >
+                            {tick.label}
+                        </span>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+};
+
+export default HoverChart;

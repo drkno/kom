@@ -8,6 +8,11 @@ updates:
       directory: /frontend
       schedule:
           interval: weekly
+      ignore:
+          # typescript-eslint supports TypeScript < 6.1 only; lint fails on 7.
+          # Remove once typescript-eslint adds TypeScript 7 support.
+          - dependency-name: typescript
+            versions: ['>=7']
       groups:
           frontend:
               patterns:

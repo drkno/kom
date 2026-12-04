@@ -1,13 +1,11 @@
 import React from 'react';
-import {
-  Box,
-  CircularProgress,
-} from '@mui/material';
 
-const Loading: React.FC = () => (
-  <Box sx={{ display: 'flex', justifyContent: 'center', p: 3 }}>
-    <CircularProgress />
-  </Box>
+const Loading: React.FC<{ label?: string }> = ({ label = 'Loading' }) => (
+    <div className="loading" role="status" aria-label={label}>
+        <span className="loading__dot" />
+        <span className="loading__dot" />
+        <span className="loading__dot" />
+    </div>
 );
 
 export default Loading;

@@ -1,6 +1,10 @@
+import { Temporal } from 'temporal-polyfill';
 import { normaliseTodayData } from './normalise.tsx';
 import type { LoadingOrValue, TodayData } from './types.tsx';
 import useApi from './useApi.tsx';
+
+const todayAt = (hour: number): string =>
+    Temporal.Now.zonedDateTimeISO().startOfDay().add({ hours: hour }).toInstant().toString();
 
 const mockValuesForTesting: TodayData = {
   time: new Date().toISOString(),
@@ -18,8 +22,8 @@ const mockValuesForTesting: TodayData = {
   maxtemp: 22,
   mintempin: 19,
   maxtempin: 23,
-  sunrise: '06:00',
-  sunset: '18:00',
+  sunrise: todayAt(6),
+  sunset: todayAt(18),
   maxuv: 6,
   feelslike: 21,
   feelslikein: 24
