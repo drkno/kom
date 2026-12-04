@@ -5,17 +5,49 @@ use std::sync::Arc;
 
 pub(crate) fn build_range_flux(bucket: &str, start: &str, end: &str) -> String {
     format!(
-        r#"from(bucket: "{bucket}")
-|> range(start: time(v: "{start}"), stop: time(v: "{end}"))
+        r#"import "date"
+
+// Start two days early so that hours with missing values at the start of the
+// range can be filled from the last real reading, rather than defaulting to 0.
+from(bucket: "{bucket}")
+|> range(start: date.sub(d: 2d, from: time(v: "{start}")), stop: time(v: "{end}"))
 |> filter(fn: (r) => r._measurement == "weather")
 |> filter(fn: (r) =>
 r._field == "tempc" or r._field == "tempinc" or r._field == "humidity" or r._field == "humidityin" or
 r._field == "windspeedkph" or r._field == "windgustkph" or r._field == "winddir" or r._field == "rainratemm" or
 r._field == "totalrainmm" or r._field == "uv" or r._field == "solarradiation")
+// Merge series from different tag values (e.g. the gateway's submitted_by IP changing) so each hour
+// is returned once rather than once per tag set.
+|> group(columns: ["_measurement", "_field"])
+|> sort(columns: ["_time"])
 |> aggregateWindow(every: 1h, fn: mean, createEmpty: false)
 |> pivot(rowKey:["_time"], columnKey:["_field"], valueColumn:"_value")
 |> sort(columns:["_time"])
-|> rename(columns: {{_measurement: "_field", submitted_by: "_value"}})
+|> fill(column: "tempc", usePrevious: true)
+|> fill(column: "tempc", value: 0.0)
+|> fill(column: "tempinc", usePrevious: true)
+|> fill(column: "tempinc", value: 0.0)
+|> fill(column: "humidity", usePrevious: true)
+|> fill(column: "humidity", value: 0.0)
+|> fill(column: "humidityin", usePrevious: true)
+|> fill(column: "humidityin", value: 0.0)
+|> fill(column: "windspeedkph", usePrevious: true)
+|> fill(column: "windspeedkph", value: 0.0)
+|> fill(column: "windgustkph", usePrevious: true)
+|> fill(column: "windgustkph", value: 0.0)
+|> fill(column: "winddir", usePrevious: true)
+|> fill(column: "winddir", value: 0.0)
+|> fill(column: "rainratemm", usePrevious: true)
+|> fill(column: "rainratemm", value: 0.0)
+|> fill(column: "totalrainmm", usePrevious: true)
+|> fill(column: "totalrainmm", value: 0.0)
+|> fill(column: "uv", usePrevious: true)
+|> fill(column: "uv", value: 0.0)
+|> fill(column: "solarradiation", usePrevious: true)
+|> fill(column: "solarradiation", value: 0.0)
+|> filter(fn: (r) => r._time > time(v: "{start}"))
+|> rename(columns: {{_measurement: "_field"}})
+|> set(key: "_value", value: "weather")
 "#
     )
 }
