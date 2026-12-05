@@ -11,7 +11,10 @@ export type MetricKey = 'temp' | 'rain' | 'wind' | 'humidity' | 'uv' | 'solar';
 export interface Comparison {
     records: HourRecord[] | null;
     start: Temporal.Instant;
+    /** Series name in the tooltip. */
     label: string;
+    /** Follows "vs" in the change summary; defaults to the label in lower case. */
+    phrase?: string;
     loading: boolean;
 }
 
@@ -24,9 +27,8 @@ interface Props {
     nowFrac?: number | null;
     /** 'now' shows the latest reading on each lane; 'range' shows the spread. */
     summary: 'now' | 'range';
+    /** When set, every lane overlays the comparison series. */
     comparison: Comparison | null;
-    compared: ReadonlySet<MetricKey>;
-    onToggleCompare: (key: MetricKey) => void;
     /** Overrides for the value shown on a lane's right, e.g. today's rain total. */
     headline?: Partial<Record<MetricKey, string>>;
 }
@@ -89,7 +91,7 @@ const METRICS: Metric[] = [
 ];
 
 const MetricLanes: React.FC<Props> = ({
-    records, start, labels, ticks, nights, nowFrac, summary, comparison, compared, onToggleCompare, headline = {},
+    records, start, labels, ticks, nights, nowFrac, summary, comparison, headline = {},
 }) => {
     const slots = labels.length;
     const slot = (pick: (r: HourRecord) => number | undefined) => toSlots(records, start, slots, pick);
@@ -99,8 +101,7 @@ const MetricLanes: React.FC<Props> = ({
         <div>
             {METRICS.map((metric, index) => {
                 const main = slot(metric.main);
-                const isCompared = compared.has(metric.key);
-                const compareSeries = isCompared && comparison?.records
+                const compareSeries = comparison?.records
                     ? toSlots(comparison.records, comparison.start, slots, metric.main)
                     : null;
 
@@ -128,19 +129,20 @@ const MetricLanes: React.FC<Props> = ({
                 }
 
                 let delta: string | null = null;
-                if (isCompared && comparison) {
-                    if (comparison.loading) {
+                const phrase = comparison ? comparison.phrase ?? comparison.label.toLowerCase() : '';
+                if (comparison) {
+                    if (comparison.loading && !compareSeries) {
                         delta = 'Loading…';
                     } else if (compareSeries) {
                         let i = main.length - 1;
                         while (i >= 0 && (main[i] == null || compareSeries[i] == null)) i--;
                         if (i < 0) {
-                            delta = `No data for ${comparison.label.toLowerCase()}`;
+                            delta = `No data for ${phrase}`;
                         } else {
                             const d = (main[i] as number) - (compareSeries[i] as number);
                             const rounded = Number(d.toFixed(metric.places));
                             const arrow = rounded > 0 ? '▲' : rounded < 0 ? '▼' : '=';
-                            delta = `${arrow} ${fmt(Math.abs(rounded), metric.places)}${metric.unit} vs ${comparison.label.toLowerCase()}`;
+                            delta = `${arrow} ${fmt(Math.abs(rounded), metric.places)}${metric.unit} vs ${phrase}`;
                         }
                     }
                 }
@@ -155,16 +157,6 @@ const MetricLanes: React.FC<Props> = ({
                             <div className="lane__right">
                                 {delta && <span className="lane__delta">{delta}</span>}
                                 <span className="lane__now">{value}</span>
-                                {comparison && (
-                                    <button
-                                        type="button"
-                                        className="chip-btn"
-                                        aria-pressed={isCompared}
-                                        onClick={() => onToggleCompare(metric.key)}
-                                    >
-                                        Compare
-                                    </button>
-                                )}
                             </div>
                         </div>
                         <HoverChart

@@ -37,6 +37,8 @@ const loadToday = async(): Promise<TodayData> => {
     return normaliseTodayData(await response.json());
 };
 
-const useTodayApi = (): LoadingOrValue<TodayData> => useApi({}, null, mockValuesForTesting, loadToday);
+/** Reloads whenever `now` advances, keeping the last reading on screen meanwhile. */
+const useTodayApi = (now: Temporal.Instant): LoadingOrValue<TodayData> =>
+    useApi({ at: now.toString() }, null, mockValuesForTesting, loadToday, 'today');
 
 export default useTodayApi;

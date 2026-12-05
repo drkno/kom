@@ -197,9 +197,9 @@ h1, h2, h3, p, dl, dd, figure { margin: 0; }
 .pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
 .pill {
     display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px;
-    background: rgba(255,255,255,.16); font-size: 14px;
+    background: rgba(255,255,255,.16); font-size: 18px;
 }
-.pill__dot { width: 10px; height: 10px; border-radius: 50%; box-shadow: 0 0 0 2px rgba(255,255,255,.7); }
+.pill__dot { width: 12px; height: 12px; border-radius: 50%; box-shadow: 0 0 0 2px rgba(255,255,255,.7); }
 @media (max-width: 520px) {
     .hero__temp { font-size: 88px; }
     .hero__cond-name { font-size: 26px; }
@@ -379,13 +379,23 @@ h1, h2, h3, p, dl, dd, figure { margin: 0; }
 .stats-table tr.group-start th[scope='row'], .stats-table tr.group-start td { padding-top: 16px; }
 .stats-table .is-year { font-weight: 600; border-left: 1px solid var(--line); }
 .stats-table thead .is-year { color: var(--fg); }
+.stats-table__corner { text-align: left !important; padding: 10px 16px !important; position: sticky; left: 0; background: var(--bg); }
+.stats-table__group { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+/* Phones: let row headers wrap so the sticky column takes about a third of the screen. */
+@media (max-width: 600px) {
+    .stats-table { font-size: 12px; min-width: 820px; }
+    .stats-table th, .stats-table td { padding: 8px 4px; }
+    .stats-table th[scope='row'], .stats-table__corner { width: 112px; min-width: 112px; max-width: 112px; white-space: normal; padding: 8px 10px !important; line-height: 1.3; }
+    .stats-table__group { font-size: 10px; }
+}
 
 /* ------------------------------------------------------------------
    Past and Stats
    ------------------------------------------------------------------ */
 .day-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
 .day-card { border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; display: flex; align-items: center; gap: 14px; }
-.day-card__name { font-weight: 600; }
+.day-card__name { font-weight: 600; white-space: nowrap; }
+.day-card__temps { display: flex; flex-direction: column; align-items: flex-end; font-size: 18px; line-height: 1.25; }
 .day-card__hi { color: var(--c-temp); }
 
 .summary {

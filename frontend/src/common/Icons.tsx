@@ -58,5 +58,5 @@ export const ThemeIcon: React.FC<{ dark: boolean }> = ({ dark }) => (
 );
 
 export const RainDrop: React.FC = () => (
-    <svg width={12} height={12} viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c4 5 6 8.5 6 11a6 6 0 0 1-12 0c0-2.5 2-6 6-11z" fill="#9CC8FF" /></svg>
+    <svg width={15} height={15} viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c4 5 6 8.5 6 11a6 6 0 0 1-12 0c0-2.5 2-6 6-11z" fill="#9CC8FF" /></svg>
 );

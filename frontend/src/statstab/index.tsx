@@ -108,7 +108,7 @@ const YearCard: React.FC<{ year: number; months: MonthRecord[]; currentYear: num
                 <table className="stats-table">
                     <thead>
                         <tr>
-                            <th scope="col" style={{ textAlign: 'left', padding: '10px 16px', position: 'sticky', left: 0, background: 'var(--bg)' }}>Month</th>
+                            <th scope="col" className="stats-table__corner">Month</th>
                             {Array.from({ length: 12 }, (_, i) => <th key={i} scope="col">{monthName(i + 1)}</th>)}
                             <th scope="col" className="is-year">Year</th>
                         </tr>
@@ -120,7 +120,7 @@ const YearCard: React.FC<{ year: number; months: MonthRecord[]; currentYear: num
                             return (
                                 <tr key={row.label} className={row.group ? 'group-start' : undefined}>
                                     <th scope="row">
-                                        {row.group && <div className="muted" style={{ fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.06em' }}>{row.group}</div>}
+                                        {row.group && <div className="stats-table__group">{row.group}</div>}
                                         {row.label}
                                     </th>
                                     {byMonth.map((m, i) => {

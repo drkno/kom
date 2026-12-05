@@ -26,6 +26,22 @@ const TodayHero: React.FC<{ today: TodayData; scene: Scene }> = ({ today, scene 
         { label: 'Solar', value: `${fmt(today.solarradiation, 0)} W/m²` },
     ];
 
+    const raining = (today.rainratemm ?? 0) > 0;
+    const rainFirst = raining || rain > 0;
+    const uvPill = (
+        <span className="pill">
+            <span className="pill__dot" style={{ background: uv.colour }} />
+            UV {fmt(today.uv, 0)} · {uv.label} · peak {fmt(today.maxuv, 0)}
+        </span>
+    );
+    const rainPill = (
+        <span className="pill">
+            <RainDrop />
+            {rain > 0 ? `${fmt(rain)} mm since midnight` : 'No rain since midnight'}
+            {raining && ` · ${fmt(today.rainratemm)} mm/h now`}
+        </span>
+    );
+
     return (
         <>
             <section className="hero" aria-label="Current conditions">
@@ -41,15 +57,8 @@ const TodayHero: React.FC<{ today: TodayData; scene: Scene }> = ({ today, scene 
                     </div>
                 </div>
                 <div className="pills">
-                    <span className="pill">
-                        <span className="pill__dot" style={{ background: uv.colour }} />
-                        UV {fmt(today.uv, 0)} · {uv.label} · peak {fmt(today.maxuv, 0)}
-                    </span>
-                    <span className="pill">
-                        <RainDrop />
-                        {rain > 0 ? `${fmt(rain)} mm since midnight` : 'No rain since midnight'}
-                        {(today.rainratemm ?? 0) > 0 && ` · ${fmt(today.rainratemm)} mm/h now`}
-                    </span>
+                    {/* Once it has rained today, rain is the more useful pill. */}
+                    {rainFirst ? <>{rainPill}{uvPill}</> : <>{uvPill}{rainPill}</>}
                 </div>
             </section>
             <dl className="band-stats">

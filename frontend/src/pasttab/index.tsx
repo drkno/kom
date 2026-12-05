@@ -2,7 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { Temporal } from 'temporal-polyfill';
 import { loadPastDataForRange, useOptionalPast, type HourRecord } from '../api';
 import { floorHour, nightBands, slotTime } from '../api/series.tsx';
-import MetricLanes, { type MetricKey } from '../common/MetricLanes.tsx';
+import MetricLanes from '../common/MetricLanes.tsx';
+import CompareControl from '../common/CompareControl.tsx';
 import HourlyTable from '../common/HourlyTable.tsx';
 import Segmented from '../common/Segmented.tsx';
 import Loading from '../common/Loading.tsx';
@@ -14,13 +15,18 @@ const MAX_DAYS = 92;
 const PRESETS = ['24 h', '3 days', '7 days', '30 days', 'Custom'] as const;
 type Preset = typeof PRESETS[number];
 const PRESET_HOURS: Record<Exclude<Preset, 'Custom'>, number> = { '24 h': 24, '3 days': 72, '7 days': 168, '30 days': 720 };
-const COMPARE_OPTIONS = ['Previous period', 'Same dates last year'] as const;
-type CompareOption = typeof COMPARE_OPTIONS[number];
+const COMPARE_OPTIONS = [
+    { value: 'none', label: 'None' },
+    { value: 'previous', label: 'Previous period' },
+    { value: 'year', label: 'Same dates last year' },
+    { value: 'date', label: 'Pick a date…' },
+] as const;
+type CompareWith = typeof COMPARE_OPTIONS[number]['value'];
 
 interface Range { start: Temporal.Instant; end: Temporal.Instant }
 
 const toInput = (instant: Temporal.Instant) =>
-    instant.toZonedDateTimeISO(zone).toPlainDateTime().round({ smallestUnit: 'minute' }).toString({ smallestUnit: 'minute' });
+    instant.toZonedDateTimeISO(zone).toPlainDateTime().round({ smallestUnit: 'minute', roundingMode: 'trunc' }).toString({ smallestUnit: 'minute' });
 
 const fromInput = (value: string): Temporal.Instant | null => {
     try {
@@ -71,16 +77,18 @@ const byDay = (records: HourRecord[]): DaySummary[] => {
     return [...days.values()];
 };
 
-const PastTab: React.FC = () => {
+const presetRange = (preset: Exclude<Preset, 'Custom'>, now: Temporal.Instant): Range =>
+    ({ start: now.subtract({ hours: PRESET_HOURS[preset] }), end: now });
+
+const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
     const [preset, setPreset] = useState<Preset>('3 days');
-    const [range, setRange] = useState<Range>(() => {
-        const end = Temporal.Now.instant();
-        return { start: end.subtract({ hours: 72 }), end };
-    });
+    // Presets end at `now` and roll forward as the page refreshes; a custom range stays put.
+    const [custom, setCustom] = useState<Range>(() => presetRange('3 days', now));
+    const range = preset === 'Custom' ? custom : presetRange(preset, now);
     const [draft, setDraft] = useState(() => ({ start: toInput(range.start), end: toInput(range.end) }));
     const [view, setView] = useState<'Chart' | 'Table'>('Chart');
-    const [compareWith, setCompareWith] = useState<CompareOption>('Previous period');
-    const [compared, setCompared] = useState<ReadonlySet<MetricKey>>(() => new Set());
+    const [compareWith, setCompareWith] = useState<CompareWith>('none');
+    const [picked, setPicked] = useState(() => Temporal.Now.plainDateISO(zone).subtract({ days: 7 }));
 
     const draftStart = fromInput(draft.start);
     const draftEnd = fromInput(draft.end);
@@ -92,29 +100,45 @@ const PastTab: React.FC = () => {
                 ? `Pick ${MAX_DAYS} days or fewer`
                 : null;
 
-    const applyRange = (next: Range) => {
-        setRange(next);
-        setDraft({ start: toInput(next.start), end: toInput(next.end) });
-    };
-
     const choosePreset = (next: Preset) => {
-        setPreset(next);
-        if (next !== 'Custom') {
-            const end = Temporal.Now.instant();
-            applyRange({ start: end.subtract({ hours: PRESET_HOURS[next] }), end });
+        if (next === 'Custom' && preset !== 'Custom') {
+            // Start the custom range from whatever is on screen.
+            setCustom(range);
+            setDraft({ start: toInput(range.start), end: toInput(range.end) });
         }
+        setPreset(next);
     };
+    const editDraft = (field: 'start' | 'end', value: string) => {
+        choosePreset('Custom');
+        setDraft(d => ({ ...d, [field]: value }));
+    };
+    const shownDraft = preset === 'Custom' ? draft : { start: toInput(range.start), end: toInput(range.end) };
 
-    const result = loadPastDataForRange(range.start, range.end);
+    // Keep showing the old data while a preset refreshes; show loading when the range itself changes.
+    const result = loadPastDataForRange(range.start, range.end, preset === 'Custom' ? `custom|${range.start.toString()}` : preset);
     const records = useMemo(() => (result.loading ? [] : result.value), [result]);
 
     const start = floorHour(range.start);
     const slots = Math.max(2, Math.round(floorHour(range.end).since(start).total('hours')) + 1);
     const lengthHours = range.end.since(range.start).total('hours');
-    const shift = (i: Temporal.Instant) => compareWith === 'Previous period'
-        ? i.subtract({ hours: Math.round(lengthHours) })
-        : i.toZonedDateTimeISO(zone).subtract({ years: 1 }).toInstant();
-    const comparison = useOptionalPast(compared.size > 0 ? { start: shift(range.start), end: shift(range.end) } : null);
+    const rangeStartDate = range.start.toZonedDateTimeISO(zone).toPlainDate();
+    const shift = (i: Temporal.Instant) => {
+        switch (compareWith) {
+            case 'previous': return i.subtract({ hours: Math.round(lengthHours) });
+            case 'year': return i.toZonedDateTimeISO(zone).subtract({ years: 1 }).toInstant();
+            // The same length of time, starting on the picked date at the range's start time.
+            case 'date': return i.toZonedDateTimeISO(zone).subtract({ days: picked.until(rangeStartDate).days }).toInstant();
+            default: return i;
+        }
+    };
+    const comparing = compareWith !== 'none';
+    const comparison = useOptionalPast(
+        comparing ? { start: shift(range.start), end: shift(range.end) } : null,
+        `${compareWith}|${picked.toString()}|${preset}`,
+    );
+    const compareLabel = compareWith === 'date'
+        ? `From ${shortDate(picked)}`
+        : COMPARE_OPTIONS.find(o => o.value === compareWith)?.label ?? '';
 
     const labels = Array.from({ length: slots }, (_, i) => {
         const t = slotTime(start, i);
@@ -144,12 +168,6 @@ const PastTab: React.FC = () => {
         { label: 'UV peak', value: uvPeak ? fmt(uvPeak.uv, 0) : '--', note: at(uvPeak) },
     ];
 
-    const toggleCompare = (key: MetricKey) => setCompared(prev => {
-        const next = new Set(prev);
-        if (next.has(key)) next.delete(key); else next.add(key);
-        return next;
-    });
-
     return (
         <>
             <section className="page-head">
@@ -160,16 +178,16 @@ const PastTab: React.FC = () => {
                 <div className="controls">
                     <Segmented label="Range" options={PRESETS} value={preset} onChange={choosePreset} />
                     <label className="field">From
-                        <input type="datetime-local" className="input" value={draft.start} aria-invalid={!!draftError}
-                            onChange={e => { setPreset('Custom'); setDraft(d => ({ ...d, start: e.target.value })); }} />
+                        <input type="datetime-local" className="input" value={shownDraft.start} aria-invalid={preset === 'Custom' && !!draftError}
+                            onChange={e => editDraft('start', e.target.value)} />
                     </label>
                     <label className="field">To
-                        <input type="datetime-local" className="input" value={draft.end} aria-invalid={!!draftError}
-                            onChange={e => { setPreset('Custom'); setDraft(d => ({ ...d, end: e.target.value })); }} />
+                        <input type="datetime-local" className="input" value={shownDraft.end} aria-invalid={preset === 'Custom' && !!draftError}
+                            onChange={e => editDraft('end', e.target.value)} />
                     </label>
                     {preset === 'Custom' && (
                         <button type="button" className="btn" disabled={!!draftError} title={draftError ?? undefined}
-                            onClick={() => draftStart && draftEnd && applyRange({ start: draftStart, end: draftEnd })}>
+                            onClick={() => draftStart && draftEnd && setCustom({ start: draftStart, end: draftEnd })}>
                             Show
                         </button>
                     )}
@@ -188,8 +206,9 @@ const PastTab: React.FC = () => {
                                         <div className="day-card__name">{shortDate(day.date)}</div>
                                         <div className="muted" style={{ fontSize: 13 }}>{day.rain >= 0.2 ? `${fmt(day.rain)} mm rain` : 'Dry'}</div>
                                     </div>
-                                    <div className="num" style={{ fontSize: 18, textAlign: 'right' }}>
-                                        <span className="day-card__hi">{fmt(day.hi)}°</span> <span className="muted">{fmt(day.lo)}°</span>
+                                    <div className="num day-card__temps">
+                                        <span className="day-card__hi">{fmt(day.hi)}°</span>
+                                        <span className="muted">{fmt(day.lo)}°</span>
                                     </div>
                                 </div>
                             ))}
@@ -210,12 +229,15 @@ const PastTab: React.FC = () => {
                         <div className="section-head">
                             <h2 id="hourly-title" className="section-title">Hour by hour</h2>
                             <div className="controls" style={{ alignItems: 'center' }}>
-                                <label className="field field--inline">
-                                    Compare with
-                                    <select className="input" value={compareWith} onChange={e => setCompareWith(e.target.value as CompareOption)} style={{ fontSize: 13, minHeight: 36 }}>
-                                        {COMPARE_OPTIONS.map(o => <option key={o}>{o}</option>)}
-                                    </select>
-                                </label>
+                                <CompareControl
+                                    options={COMPARE_OPTIONS}
+                                    value={compareWith}
+                                    onChange={setCompareWith}
+                                    dateOption="date"
+                                    picked={picked}
+                                    onPick={setPicked}
+                                    maxDate={rangeStartDate.subtract({ days: 1 })}
+                                />
                                 <Segmented label="View" options={['Chart', 'Table'] as const} value={view} onChange={setView} />
                             </div>
                         </div>
@@ -227,9 +249,7 @@ const PastTab: React.FC = () => {
                                 ticks={ticks}
                                 nights={nightBands(records, start, slots)}
                                 summary="range"
-                                comparison={{ records: comparison.value, start: shift(start), label: compareWith, loading: comparison.loading }}
-                                compared={compared}
-                                onToggleCompare={toggleCompare}
+                                comparison={comparing ? { records: comparison.value, start: shift(start), label: compareLabel, phrase: compareWith === 'date' ? `the period from ${shortDate(picked)}` : undefined, loading: comparison.loading } : null}
                             />
                         ) : (
                             <HourlyTable records={records} title="Hourly · drag or scroll sideways" />

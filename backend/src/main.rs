@@ -190,8 +190,13 @@ async fn past(
     Query(params): Query<RangeParams>,
 ) -> Result<Json<Vec<HourRecordWithDerivedTypes>>, ApiError> {
     let (start, end) = parse_range(&params, MAX_PAST_RANGE)?;
+    // The first row only seeds the rainfall delta and is dropped below, so
+    // query one extra hour to return every hour in the requested range.
+    let seed_start = (DateTime::parse_from_rfc3339(&start).expect("parse_range returns RFC 3339")
+        - TimeDelta::hours(1))
+    .to_rfc3339();
 
-    let flux = build_range_flux(&state.bucket, &start, &end);
+    let flux = build_range_flux(&state.bucket, &seed_start, &end);
     let mut data = query_flux(&state, &flux).await?;
     data.sort_by_key(|r| r.time);
 

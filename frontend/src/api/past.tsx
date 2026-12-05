@@ -45,23 +45,30 @@ const mockValuesForTesting: HourRecord[] = [
     }
 ];
 
-const loadPastDataForRange = async (start: Temporal.Instant, end: Temporal.Instant): Promise<HourRecord[]> => {
+/**
+ * Hourly records are stamped with the end of the hour they cover, and the API
+ * uses its first row only as a baseline for rainfall. Asking for one extra
+ * hour makes the first record returned land on `start`.
+ */
+export const fetchPastRecords = async (start: Temporal.Instant, end: Temporal.Instant, signal?: AbortSignal): Promise<HourRecord[]> => {
+    const zone = Temporal.Now.timeZoneId();
     const url = new URL('/api/past', window.location.origin);
-    url.searchParams.set('start', start.toZonedDateTimeISO(Temporal.Now.timeZoneId()).toString({ timeZoneName: 'never' }));
-    url.searchParams.set('end', end.toZonedDateTimeISO(Temporal.Now.timeZoneId()).toString({ timeZoneName: 'never' }));
-    const res = await fetch(url.toString());
+    url.searchParams.set('start', start.subtract({ hours: 1 }).toZonedDateTimeISO(zone).toString({ timeZoneName: 'never' }));
+    url.searchParams.set('end', end.toZonedDateTimeISO(zone).toString({ timeZoneName: 'never' }));
+    const res = await fetch(url.toString(), { signal });
     if (!res.ok) {
         throw new Error(`Past data request failed: ${res.status}`);
     }
-    return (await res.json())
-        .map(normaliseHourRecord);
+    return (await res.json()).map(normaliseHourRecord);
 };
 
-const usePastApi = (valuesFrom: Temporal.Instant, valuesTo: Temporal.Instant): LoadingOrValue<HourRecord[]> =>
+/** `staleKey`: see useApi. */
+const usePastApi = (valuesFrom: Temporal.Instant, valuesTo: Temporal.Instant, staleKey?: string): LoadingOrValue<HourRecord[]> =>
     useApi(
         { start: valuesFrom, end: valuesTo },
         [],
         mockValuesForTesting,
-        async ({ start, end }) => loadPastDataForRange(start, end));
+        async ({ start, end }) => fetchPastRecords(start, end),
+        staleKey);
 
 export default usePastApi;
