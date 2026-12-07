@@ -6,8 +6,9 @@
 # bucket can hold several sites; set kom's LOCATION to the one it should show.
 # Letters, digits, '-', '_' and '.' only.
 
-# Local address ECHONET Lite requests are sent from. Devices reply to port
-# 3610, so keep that port. Only used when an echonet source is configured.
+# Local address ECHONET Lite replies arrive on. Devices always reply to port
+# 3610, so keep that port, and in a container publish it (3610:3610/udp).
+# Only used when an echonet source is configured.
 # echonet_bind = "0.0.0.0:3610"
 
 # An Ecowitt gateway (GW1000/GW1100/GW2000...). In the gateway's "Customized"

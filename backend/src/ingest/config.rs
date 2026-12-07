@@ -38,8 +38,9 @@ pub enum ConfigError {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IngestConfig {
-    /// Local address ECHONET Lite requests are sent from. Devices reply to
-    /// port 3610, so the port should normally stay 3610.
+    /// Local address ECHONET Lite replies are received on. Devices always
+    /// reply to port 3610, so the port should stay 3610 (and be reachable:
+    /// in a container, publish 3610/udp).
     #[serde(default = "default_echonet_bind")]
     pub echonet_bind: SocketAddr,
 
