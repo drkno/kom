@@ -115,6 +115,7 @@ pub(crate) fn build_range_flux(
     let loc = location.flux();
     format!(
         r#"import "date"
+import "math"
 
 // Start two days early so that hours with missing values at the start of the
 // range can be filled from the last real reading, rather than defaulting to 0.
@@ -135,11 +136,32 @@ gusts = readings
 |> filter(fn: (r) => r._field == "windgustkph")
 |> aggregateWindow(every: 1h, fn: max, createEmpty: false)
 
+// Directions wrap around, so average them as unit vectors: a plain mean of
+// 350° and 10° would give 180°. Stamped with the hour's end like the others.
+directions = readings
+|> filter(fn: (r) => r._field == "winddir")
+|> window(every: 1h, createEmpty: false)
+|> reduce(
+    identity: {{x: 0.0, y: 0.0}},
+    fn: (r, accumulator) => ({{
+        x: accumulator.x + math.cos(x: r._value * math.pi / 180.0),
+        y: accumulator.y + math.sin(x: r._value * math.pi / 180.0),
+    }}),
+)
+|> map(fn: (r) => ({{r with
+    _time: r._stop,
+    _value: math.mod(x: math.atan2(y: r.y, x: r.x) * 180.0 / math.pi + 360.0, y: 360.0),
+}}))
+|> drop(columns: ["x", "y"])
+
 means = readings
-|> filter(fn: (r) => r._field != "windgustkph")
+|> filter(fn: (r) => r._field != "windgustkph" and r._field != "winddir")
 |> aggregateWindow(every: 1h, fn: mean, createEmpty: false)
 
-union(tables: [means, gusts])
+// The streams carry different _start/_stop (query range vs each hour), so
+// regroup without them or pivot would keep their hours on separate rows.
+union(tables: [means, gusts, directions])
+|> group(columns: ["_measurement", "_field"])
 |> pivot(rowKey:["_time"], columnKey:["_field"], valueColumn:"_value")
 |> sort(columns:["_time"])
 |> fill(column: "tempc", usePrevious: true)
