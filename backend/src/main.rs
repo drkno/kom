@@ -35,8 +35,8 @@ use crate::flux::{
 };
 use crate::sites::{LocationConfig, Site};
 use crate::types::{
-    CurrentFlux, HourRecordWithDerivedTypes, RoomReading, RoomRecordFlux, RoomToday,
-    TodayDataWithDerivedTypes,
+    CurrentFlux, HourRecordFlux, HourRecordWithDerivedTypes, RoomReading, RoomRecordFlux,
+    RoomToday, TodayDataWithDerivedTypes,
 };
 use kom::influx::{self, InfluxClient};
 
@@ -368,32 +368,11 @@ async fn today(
         query_current(&state, &site.filter, now.to_utc()),
         room_rows(&state, &rooms_flux),
     );
-    let data = hours?;
-
-    // Shortly after midnight there may be no readings for today yet.
-    let Some(last) = data.last() else {
-        return Err(ApiError::NoData);
-    };
-    let mut result = TodayDataWithDerivedTypes::default();
-
-    result.time = last.time;
-    result.tempc = last.tempc;
-    result.tempinc = last.tempinc;
-    result.humidity = last.humidity;
-    result.humidityin = last.humidityin;
-    result.windspeedkph = last.windspeedkph;
-    result.windgustkph = last.windgustkph;
-    result.winddir = last.winddir;
-    result.rainratemm = last.rainratemm;
-    result.uv = last.uv;
-    result.solarradiation = last.solarradiation;
-    result.totalrainmm = data.iter().map(|r| r.rainmm).sum();
-
-    // Replace the hour-so-far averages with what is happening now.
-    match current {
-        Ok(now) => apply_current(&mut result, &now),
-        Err(e) => eprintln!("Current conditions query failed: {e}"),
-    }
+    let current = current.unwrap_or_else(|e| {
+        eprintln!("Current conditions query failed: {e}");
+        CurrentFlux::default()
+    });
+    let mut result = today_from(&hours?, &current).ok_or(ApiError::NoData)?;
 
     let solar_day = SolarDay::new(site.coordinates, now.date_naive());
     // No sunrise/sunset exists during polar day or night.
@@ -407,20 +386,60 @@ async fn today(
         .unwrap_or_default();
     result.feelslike = feels_like_temperature(result.tempc, result.humidity, result.windspeedkph);
     result.feelslikein = feels_like_temperature(result.tempinc, result.humidityin, 0_f64);
-    for datum in &data {
-        result.mintemp = result.mintemp.min(datum.tempcmin.unwrap_or(datum.tempc));
-        result.maxtemp = result.maxtemp.max(datum.tempcmax.unwrap_or(datum.tempc));
-        result.mintempin = result
-            .mintempin
-            .min(datum.tempincmin.unwrap_or(datum.tempinc));
-        result.maxtempin = result
-            .maxtempin
-            .max(datum.tempincmax.unwrap_or(datum.tempinc));
-        result.maxuv = result.maxuv.max(datum.uvmax.unwrap_or(datum.uv));
-    }
     result.rooms = today_rooms(rooms);
 
     to_json(result)
+}
+
+/// Today's conditions from its hours so far and the current conditions,
+/// or None with no reading in the last day.
+///
+/// Just after midnight there may be no reading from today yet. The latest
+/// one, from moments before, then stands for today's so far: its
+/// temperature is both the low and the high, and no rain has fallen.
+fn today_from(
+    hours: &[HourRecordFlux],
+    current: &CurrentFlux,
+) -> Option<TodayDataWithDerivedTypes> {
+    let mut result = TodayDataWithDerivedTypes::default();
+    match hours.last() {
+        Some(last) => {
+            result.time = last.time;
+            result.tempc = last.tempc;
+            result.tempinc = last.tempinc;
+            result.humidity = last.humidity;
+            result.humidityin = last.humidityin;
+            result.windspeedkph = last.windspeedkph;
+            result.windgustkph = last.windgustkph;
+            result.winddir = last.winddir;
+            result.rainratemm = last.rainratemm;
+            result.uv = last.uv;
+            result.solarradiation = last.solarradiation;
+        }
+        None if current.observed.is_none() => return None,
+        None => {}
+    }
+    result.totalrainmm = hours.iter().map(|r| r.rainmm).sum();
+    // Replace the hour-so-far averages with what is happening now.
+    apply_current(&mut result, current);
+
+    for hour in hours {
+        result.mintemp = result.mintemp.min(hour.tempcmin.unwrap_or(hour.tempc));
+        result.maxtemp = result.maxtemp.max(hour.tempcmax.unwrap_or(hour.tempc));
+        result.mintempin = result
+            .mintempin
+            .min(hour.tempincmin.unwrap_or(hour.tempinc));
+        result.maxtempin = result
+            .maxtempin
+            .max(hour.tempincmax.unwrap_or(hour.tempinc));
+        result.maxuv = result.maxuv.max(hour.uvmax.unwrap_or(hour.uv));
+    }
+    if hours.is_empty() {
+        (result.mintemp, result.maxtemp) = (result.tempc, result.tempc);
+        (result.mintempin, result.maxtempin) = (result.tempinc, result.tempinc);
+        result.maxuv = result.uv;
+    }
+    Some(result)
 }
 
 /// Overwrites the current-condition fields that have a recent reading.
@@ -870,6 +889,66 @@ mod tests {
         // Every read in the monthly script: daily highs, lows and rain, and
         // hourly means.
         assert_eq!(flux.matches("r.location == \"home\"").count(), 4);
+    }
+
+    fn hour(time: &str, tempc: f64, rainmm: f64) -> HourRecordFlux {
+        HourRecordFlux {
+            time: DateTime::parse_from_rfc3339(time).unwrap(),
+            tempc,
+            tempinc: 22.0,
+            humidity: 50.0,
+            humidityin: 50.0,
+            windspeedkph: 5.0,
+            windgustkph: 9.0,
+            winddir: 90.0,
+            rainratemm: 0.0,
+            rainmm,
+            uv: 1.0,
+            solarradiation: 10.0,
+            tempcmax: Some(tempc + 1.0),
+            tempcmin: Some(tempc - 1.0),
+            tempincmax: None,
+            tempincmin: None,
+            uvmax: Some(2.0),
+        }
+    }
+
+    fn reading_at(observed: &str, tempc: f64) -> CurrentFlux {
+        CurrentFlux {
+            tempc: Some(tempc),
+            tempinc: Some(23.0),
+            uv: Some(0.0),
+            observed: Some(utc(observed).timestamp() as f64),
+            ..CurrentFlux::default()
+        }
+    }
+
+    #[test]
+    fn today_uses_its_hours_and_the_latest_reading() {
+        let hours = [
+            hour("2026-12-07T14:00:00+00:00", 18.0, 0.2),
+            hour("2026-12-07T14:20:00+00:00", 17.0, 0.3),
+        ];
+        let today = today_from(&hours, &reading_at("2026-12-07T14:19:00Z", 16.5)).unwrap();
+        assert_eq!(today.tempc, 16.5, "now, not the hour's mean");
+        assert_eq!(today.time.to_utc(), utc("2026-12-07T14:19:00Z"));
+        assert_eq!((today.mintemp, today.maxtemp), (16.0, 19.0));
+        assert!((today.totalrainmm - 0.5).abs() < 1e-9);
+        assert_eq!(today.maxuv, 2.0);
+    }
+
+    #[test]
+    fn just_after_midnight_the_latest_reading_stands_for_today() {
+        // No hour of today has a reading yet; the latest is from 23:59.
+        let today = today_from(&[], &reading_at("2026-12-07T12:59:30Z", 17.2)).unwrap();
+        assert_eq!(today.tempc, 17.2);
+        assert_eq!((today.mintemp, today.maxtemp), (17.2, 17.2));
+        assert_eq!((today.mintempin, today.maxtempin), (23.0, 23.0));
+        assert_eq!(today.maxuv, 0.0);
+        assert_eq!(today.totalrainmm, 0.0);
+        assert_eq!(today.time.to_utc(), utc("2026-12-07T12:59:30Z"));
+        // Nothing at all in the last day is still no data.
+        assert!(today_from(&[], &CurrentFlux::default()).is_none());
     }
 
     #[test]
