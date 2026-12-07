@@ -35,8 +35,9 @@ const TodayTab: React.FC<{ today: TodayData; now: Temporal.Instant }> = ({ today
     const [compareWith, setCompareWith] = useState<CompareWith>('none');
     const [picked, setPicked] = useState(() => Temporal.Now.plainDateISO(zone).subtract({ days: 2 }));
 
-    // The last 24 hours, ending at `now`; moves forward as the page refreshes.
-    const span = { start: floorHour(now).subtract({ hours: SLOTS - 1 }), end: now };
+    // The last 24 hours, the final slot being the unfinished hour up to `now`;
+    // moves forward as the page refreshes.
+    const span = { start: floorHour(now).subtract({ hours: SLOTS - 2 }), end: now };
     const todayDate = now.toZonedDateTimeISO(zone).toPlainDate();
     const past = loadPastDataForRange(span.start, span.end, 'last24');
     const comparing = compareWith !== 'none';

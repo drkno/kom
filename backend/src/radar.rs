@@ -34,7 +34,7 @@ struct CachedImage {
 }
 
 pub struct RadarCache {
-    /// BOM product id, e.g. IDR713 (Sydney, Terrey Hills, 128 km).
+    /// BOM product id, e.g. IDR023 (Melbourne, Laverton, 128 km).
     radar_id: String,
     manifest: Mutex<Option<(Instant, RadarManifest)>>,
     images: Mutex<HashMap<String, CachedImage>>,
@@ -43,7 +43,7 @@ pub struct RadarCache {
     refresh: tokio::sync::Mutex<()>,
 }
 
-/// BOM radar ids are short and alphanumeric (IDR713); anything else would
+/// BOM radar ids are short and alphanumeric (IDR023); anything else would
 /// end up in FTP paths.
 pub fn is_valid_radar_id(id: &str) -> bool {
     (4..=10).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric())

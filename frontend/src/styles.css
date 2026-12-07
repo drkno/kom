@@ -176,6 +176,15 @@ h1, h2, h3, p, dl, dd, figure { margin: 0; }
 }
 .nav a:hover { opacity: 1; background: rgba(255,255,255,.1); }
 .nav a[aria-current='page'] { opacity: 1; background: rgba(255,255,255,.2); font-weight: 500; }
+.location-picker {
+    min-height: 40px; max-width: 100%; padding: 0 32px 0 14px; border: 0; border-radius: 999px;
+    font: inherit; font-size: 14px; color: inherit; cursor: pointer;
+    background: rgba(255,255,255,.12) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='white' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 12px center;
+    appearance: none;
+}
+.location-picker:hover { background-color: rgba(255,255,255,.2); }
+.location-picker option { color: #111; }
+@media (max-width: 480px) { .location-picker { flex: 1; min-width: 0; } }
 .icon-btn {
     width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
     background: rgba(255,255,255,.12);

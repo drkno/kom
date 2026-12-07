@@ -1,3 +1,4 @@
+import { apiUrl } from './site.tsx';
 import { Temporal } from 'temporal-polyfill';
 import { normaliseTodayData } from './normalise.tsx';
 import type { LoadingOrValue, TodayData } from './types.tsx';
@@ -31,7 +32,7 @@ const mockValuesForTesting: TodayData = {
 };
 
 const loadToday = async(): Promise<TodayData> => {
-    const response = await fetch('/api/today');
+    const response = await fetch(apiUrl('/api/today'));
     if (!response.ok) {
         throw new Error(`Today data request failed: ${response.status}`);
     }

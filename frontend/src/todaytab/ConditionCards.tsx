@@ -2,7 +2,7 @@ import React from 'react';
 import { Temporal } from 'temporal-polyfill';
 import type { HourRecord, TodayData } from '../api';
 import { useIndoorSources } from '../api/indoor.tsx';
-import { clock, duration, fmt, uvLevel, uvScalePosition, windName, windNameLong } from '../util/weather.tsx';
+import { clock, duration, fmt, uvLevel, uvScalePosition, windName, windNameLong, zone } from '../util/weather.tsx';
 
 /** "as of 13:05" when a room's last reading is well behind the station's. */
 const staleness = (readingTime: string | undefined, stationTime: string): string | false => {
@@ -143,7 +143,7 @@ const SunCard: React.FC<{ today: TodayData }> = ({ today }) => {
     const rise = Temporal.Instant.from(today.sunrise);
     const set = Temporal.Instant.from(today.sunset);
     const now = Temporal.Now.instant();
-    const dayStart = rise.toZonedDateTimeISO(Temporal.Now.timeZoneId()).startOfDay().toInstant();
+    const dayStart = rise.toZonedDateTimeISO(zone).startOfDay().toInstant();
     const minutesOfDay = (i: Temporal.Instant) => i.since(dayStart).total('minutes');
     const frac = (i: Temporal.Instant) => Math.min(1, Math.max(0, minutesOfDay(i) / 1440));
     const left = set.since(now).total('minutes');

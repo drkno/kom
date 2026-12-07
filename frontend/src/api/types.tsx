@@ -27,6 +27,11 @@ export interface HourRecord {
   solarradiation?: number;
   feelslike?: number;
   feelslikein?: number;
+  /** Highest and lowest outdoor temperature reading in the hour. */
+  tempcmax?: number;
+  tempcmin?: number;
+  /** Highest UV index reading in the hour. */
+  uvmax?: number;
   /** Extra rooms by name; absent when there are none. */
   rooms?: Record<string, RoomReading>;
 }

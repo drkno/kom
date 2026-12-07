@@ -46,8 +46,9 @@ const ROWS: RowDef[] = [
     { label: 'Average max UV index', value: m => m.uv_mean, year: mean, places: 1 },
 ];
 
-const monthOf = (m: MonthRecord) => Temporal.PlainDateTime.from(m.time.replace(/Z$/, '')).month;
-const yearOf = (m: MonthRecord) => Temporal.PlainDateTime.from(m.time.replace(/Z$/, '')).year;
+// Each month is stamped with the instant it began in the location's zone.
+const monthOf = (m: MonthRecord) => Temporal.Instant.from(m.time).toZonedDateTimeISO(zone).month;
+const yearOf = (m: MonthRecord) => Temporal.Instant.from(m.time).toZonedDateTimeISO(zone).year;
 
 const YearCard: React.FC<{ year: number; months: MonthRecord[]; currentYear: number }> = ({ year, months, currentYear }) => {
     const byMonth: (MonthRecord | undefined)[] = Array.from({ length: 12 }, (_, i) => months.find(m => monthOf(m) === i + 1));

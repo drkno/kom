@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Temporal } from 'temporal-polyfill';
 import { loadPastDataForRange, useOptionalPast, type HourRecord } from '../api';
-import { floorHour, nightBands, slotTime } from '../api/series.tsx';
+import { floorHour, nightBands, slotsUntil, slotTime } from '../api/series.tsx';
 import MetricLanes from '../common/MetricLanes.tsx';
 import CompareControl from '../common/CompareControl.tsx';
 import HourlyTable from '../common/HourlyTable.tsx';
@@ -45,7 +45,8 @@ const rangeLabel = ({ start, end }: Range) => {
 
 const at = (record?: HourRecord) => {
     if (!record) return '';
-    const z = toZoned(record.time);
+    // Label the hour by its start: the row is stamped with its end.
+    const z = toZoned(record.time).subtract({ hours: 1 });
     return `${shortDate(z).split(' ')[0]} ${String(z.hour).padStart(2, '0')}:00`;
 };
 
@@ -64,13 +65,15 @@ interface DaySummary { date: Temporal.PlainDate; hi?: number; lo?: number; rain:
 const byDay = (records: HourRecord[]): DaySummary[] => {
     const days = new Map<string, DaySummary>();
     for (const r of records) {
-        const date = toZoned(r.time).toPlainDate();
+        // Rows are stamped with the end of their hour, so the hour ending at
+        // midnight belongs to the day before.
+        const date = toZoned(r.time).subtract({ hours: 1 }).toPlainDate();
         const key = date.toString();
         const day = days.get(key) ?? { date, rain: 0 };
-        if (r.tempc != null) {
-            day.hi = Math.max(day.hi ?? -Infinity, r.tempc);
-            day.lo = Math.min(day.lo ?? Infinity, r.tempc);
-        }
+        const hi = r.tempcmax ?? r.tempc;
+        const lo = r.tempcmin ?? r.tempc;
+        if (hi != null) day.hi = Math.max(day.hi ?? -Infinity, hi);
+        if (lo != null) day.lo = Math.min(day.lo ?? Infinity, lo);
         day.rain += r.totalrainmm ?? 0;
         days.set(key, day);
     }
@@ -119,7 +122,7 @@ const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
     const records = useMemo(() => (result.loading ? [] : result.value), [result]);
 
     const start = floorHour(range.start);
-    const slots = Math.max(2, Math.round(floorHour(range.end).since(start).total('hours')) + 1);
+    const slots = Math.max(2, slotsUntil(start, range.end));
     const lengthHours = range.end.since(range.start).total('hours');
     const rangeStartDate = range.start.toZonedDateTimeISO(zone).toPlainDate();
     const shift = (i: Temporal.Instant) => {
@@ -152,20 +155,23 @@ const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
     });
 
     const days = byDay(records);
-    const low = extreme(records, r => r.tempc, -1);
-    const high = extreme(records, r => r.tempc, 1);
+    const lowOf = (r: HourRecord) => r.tempcmin ?? r.tempc;
+    const highOf = (r: HourRecord) => r.tempcmax ?? r.tempc;
+    const uvOf = (r: HourRecord) => r.uvmax ?? r.uv;
+    const low = extreme(records, lowOf, -1);
+    const high = extreme(records, highOf, 1);
     const gust = extreme(records, r => r.windgustkph, 1);
-    const uvPeak = extreme(records, r => r.uv, 1);
+    const uvPeak = extreme(records, uvOf, 1);
     const humid = records.filter(r => r.humidity != null);
     const rainTotal = records.reduce((sum, r) => sum + (r.totalrainmm ?? 0), 0);
     const rainyDays = days.filter(d => d.rain >= 0.2).length;
     const summary = [
-        { label: 'Low', value: low ? `${fmt(low.tempc)}°` : '--', note: at(low) },
-        { label: 'High', value: high ? `${fmt(high.tempc)}°` : '--', note: at(high) },
+        { label: 'Low', value: low ? `${fmt(lowOf(low))}°` : '--', note: at(low) },
+        { label: 'High', value: high ? `${fmt(highOf(high))}°` : '--', note: at(high) },
         { label: 'Rain', value: `${fmt(rainTotal)} mm`, note: `${rainyDays} rainy day${rainyDays === 1 ? '' : 's'}` },
         { label: 'Strongest gust', value: gust ? `${fmt(gust.windgustkph, 0)} kph` : '--', note: gust ? `${at(gust)} · ${windName(gust.winddir)}` : '' },
         { label: 'Humidity', value: humid.length ? `${fmt(humid.reduce((s, r) => s + (r.humidity as number), 0) / humid.length, 0)}%` : '--', note: 'average' },
-        { label: 'UV peak', value: uvPeak ? fmt(uvPeak.uv, 0) : '--', note: at(uvPeak) },
+        { label: 'UV peak', value: uvPeak ? fmt(uvOf(uvPeak), 0) : '--', note: at(uvPeak) },
     ];
 
     return (

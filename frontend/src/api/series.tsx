@@ -6,7 +6,10 @@ export type Series = (number | null)[];
 
 /**
  * Places hourly records into fixed slots, one per hour from `start`, so
- * charts share an x-axis and gaps in the data stay gaps (null).
+ * charts share an x-axis and gaps in the data stay gaps (null). Slot `i` is
+ * the hour ending at `start + i` hours: records are stamped with the end of
+ * their hour, and the unfinished latest hour with the time it was asked for,
+ * so that one rounds up into the hour it belongs to.
  */
 export const toSlots = (
     records: HourRecord[],
@@ -16,7 +19,7 @@ export const toSlots = (
 ): Series => {
     const result: Series = new Array(slots).fill(null);
     for (const record of records) {
-        const index = Math.round(Temporal.Instant.from(record.time).since(start).total('hours'));
+        const index = slotIndex(Temporal.Instant.from(record.time), start);
         const value = pick(record);
         if (index >= 0 && index < slots && typeof value === 'number' && !Number.isNaN(value)) {
             result[index] = value;
@@ -25,7 +28,15 @@ export const toSlots = (
     return result;
 };
 
-/** The hour (zoned) that a slot represents. */
+/** Slot of the hour ending at (or, for the unfinished hour, partway to) `time`. */
+export const slotIndex = (time: Temporal.Instant, start: Temporal.Instant): number =>
+    Math.ceil(time.since(start).total('hours') - 1e-9);
+
+/** Number of slots from `start` that reach the hour containing `end`. */
+export const slotsUntil = (start: Temporal.Instant, end: Temporal.Instant): number =>
+    slotIndex(end, start) + 1;
+
+/** End of the hour (zoned) that a slot represents. */
 export const slotTime = (start: Temporal.Instant, index: number): Temporal.ZonedDateTime =>
     start.add({ hours: index }).toZonedDateTimeISO(zone);
 

@@ -1,3 +1,5 @@
+import { apiUrl } from './site.tsx';
+import { zone } from '../util/weather.tsx';
 import { Temporal } from 'temporal-polyfill';
 import type { LoadingOrValue, HourRecord } from './types.tsx';
 import useApi from './useApi.tsx';
@@ -48,15 +50,15 @@ const mockValuesForTesting: HourRecord[] = [
 
 /**
  * Hourly records are stamped with the end of the hour they cover, and the API
- * uses its first row only as a baseline for rainfall. Asking for one extra
- * hour makes the first record returned land on `start`.
+ * returns those ending after the start it is given. Asking from an hour early
+ * makes the first record returned the hour ending at `start`.
  */
 export const fetchPastRecords = async (start: Temporal.Instant, end: Temporal.Instant, signal?: AbortSignal): Promise<HourRecord[]> => {
-    const zone = Temporal.Now.timeZoneId();
-    const url = new URL('/api/past', window.location.origin);
-    url.searchParams.set('start', start.subtract({ hours: 1 }).toZonedDateTimeISO(zone).toString({ timeZoneName: 'never' }));
-    url.searchParams.set('end', end.toZonedDateTimeISO(zone).toString({ timeZoneName: 'never' }));
-    const res = await fetch(url.toString(), { signal });
+    const url = apiUrl('/api/past', {
+        start: start.subtract({ hours: 1 }).toZonedDateTimeISO(zone).toString({ timeZoneName: 'never' }),
+        end: end.toZonedDateTimeISO(zone).toString({ timeZoneName: 'never' }),
+    });
+    const res = await fetch(url, { signal });
     if (!res.ok) {
         throw new Error(`Past data request failed: ${res.status}`);
     }

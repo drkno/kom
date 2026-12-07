@@ -2,7 +2,19 @@ import { Temporal } from 'temporal-polyfill';
 import type { TodayData } from '../api';
 import { getTimeOfDayPeriod } from './derive.tsx';
 
-export const zone = Temporal.Now.timeZoneId();
+/** Zone times and days are shown in: the location's, else the browser's. */
+export let zone: string = Temporal.Now.timeZoneId();
+
+/** Called once at startup, before the first render. */
+export const setZone = (timezone: string): void => {
+    if (!timezone) return;
+    try {
+        Temporal.Now.instant().toZonedDateTimeISO(timezone);
+        zone = timezone;
+    } catch {
+        console.error(`Unknown time zone ${timezone}; showing times in ${zone}`);
+    }
+};
 
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const COMPASS_LONG = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];

@@ -1,0 +1,24 @@
+# Locations kom shows. Copy to kom.toml and edit; point KOM_CONFIG at it.
+# The first location is the default; with more than one, the header gets a
+# location picker. Each location's `id` is the `location` its sources use in
+# kom-ingest.toml.
+
+[[locations]]
+id = "home"
+name = "Melbourne"                    # header, page title and picker
+lat = -37.8136                        # for sunrise and sunset
+long = 144.9631
+timezone = "Australia/Melbourne"      # its days and times; default: the server's TZ
+# indoor_name = "Inside"              # the station console's own indoor sensor
+radar_id = "IDR023"                   # BOM radar loop; leave out to hide the Radar tab
+radar_name = "Melbourne (Laverton) 128 km"
+# include_untagged = false            # also show points written before kom-ingest
+
+# [[locations]]
+# id = "beach"
+# name = "Beach house"
+# lat = -34.9285
+# long = 138.6007
+# timezone = "Australia/Adelaide"
+# radar_id = "IDR643"
+# radar_name = "Adelaide (Buckland Park) 128 km"
