@@ -1,4 +1,4 @@
-import type { HourRecord, TodayData, MonthRecord } from "./types";
+import type { HourRecord, TodayData, MonthRecord, RoomReading, RoomToday } from "./types";
 
 export const normaliseTodayData = (todayData: TodayData): TodayData => {
     return Object.assign({}, normaliseHourRecord(todayData), {
@@ -9,8 +9,18 @@ export const normaliseTodayData = (todayData: TodayData): TodayData => {
         sunrise: todayData.sunrise,
         sunset: todayData.sunset,
         maxuv: round(1, todayData.maxuv),
+        rooms: mapRooms(todayData.rooms, (room): RoomToday => ({
+            time: room.time,
+            tempc: round(1, room.tempc),
+            humidity: round(0, room.humidity),
+            mintemp: round(1, room.mintemp),
+            maxtemp: round(1, room.maxtemp),
+        })),
     });
 }
+
+const mapRooms = <T,>(rooms: Record<string, T> | undefined, map: (room: T) => T): Record<string, T> | undefined =>
+    rooms && Object.fromEntries(Object.entries(rooms).map(([name, room]) => [name, map(room)]));
 
 export const normaliseHourRecord = (hourRecord: HourRecord): HourRecord => {
     return {
@@ -28,6 +38,10 @@ export const normaliseHourRecord = (hourRecord: HourRecord): HourRecord => {
         solarradiation: round(1, hourRecord.solarradiation),
         feelslike: round(1, hourRecord.feelslike),
         feelslikein: round(1, hourRecord.feelslikein),
+        rooms: mapRooms(hourRecord.rooms, (room): RoomReading => ({
+            tempc: round(1, room.tempc),
+            humidity: round(0, room.humidity),
+        })),
     };
 };
 

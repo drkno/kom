@@ -16,6 +16,8 @@ RUN rm -f /usr/local/bin/yarn /usr/local/bin/yarnpkg && \
 FROM scratch AS prod
 WORKDIR /app
 COPY --from=rust-builder /backend/target/x86_64-unknown-linux-musl/release/kom /app
+# Companion collector; run the same image with `entrypoint: /app/kom-ingest`.
+COPY --from=rust-builder /backend/target/x86_64-unknown-linux-musl/release/kom-ingest /app
 COPY --from=react-builder /frontend/build /app/frontend
 ENV PORTNUMBER=5000
 EXPOSE 5000

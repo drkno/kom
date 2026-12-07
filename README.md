@@ -18,7 +18,21 @@ Contributions welcome, but they must remain compatible with my own weather stati
 
 ## Deploying
 
-Assuming you also have an ECOWITT GW1101 with WS69:
+KOM is two programs in one image:
+
+- **`kom`** serves the site from InfluxDB (read-only).
+- **`kom-ingest`** collects readings into InfluxDB. Its sources are listed in a
+  TOML file (see [`kom-ingest.example.toml`](kom-ingest.example.toml)). Today it
+  understands:
+  - `ecowitt`: uploads from an Ecowitt gateway (GW1000/GW1100/GW2000 with a
+    WS69 or similar), using the gateway's "Customized" Ecowitt-protocol upload.
+    Readings are converted to metric and written to the `weather` measurement.
+  - `echonet`: polls an ECHONET Lite air conditioner (e.g. a Mitsubishi Wi-Fi
+    adapter with ECHONET Lite turned on) for its room temperature. Each one
+    appears in the UI as an extra indoor room.
+
+Every source is tagged with a `location`, so one bucket can hold several sites.
+`kom` shows one location, set with `LOCATION`.
 
 **docker-compose.yml**:
 
@@ -33,31 +47,30 @@ services:
             - INFLUXDB_DB=db0
             - INFLUXDB_ADMIN_USER=${INFLUXDB_USERNAME}
             - INFLUXDB_ADMIN_PASSWORD=${INFLUXDB_PASSWORD}
+        ports:
+            # For kom-ingest, which uses host networking
+            - 127.0.0.1:8086:8086
         restart: unless-stopped
 
-    ecowitt_listener:
-        container_name: ecowitt_listener
-        image: bentasker12/ecowitt_listener:latest
-        ports:
-            # Configure your WS69 to post data to this port. The listener has
-            # no authentication, so anyone who can reach it can write readings.
-            # Bind it to your LAN address only, never 0.0.0.0 / the internet.
-            - ${LAN_IP}:3001:8090
-        depends_on:
-            - influxdb
+    kom-ingest:
+        container_name: kom-ingest
+        image: drkno/kom:latest
+        entrypoint: /app/kom-ingest
+        # Host networking lets ECHONET Lite replies (UDP 3610) reach the
+        # collector. Without echonet sources, publish the Ecowitt port instead:
+        #   ports: ["${LAN_IP}:8090:8090"]
+        network_mode: host
+        volumes:
+            - ./kom-ingest.toml:/app/kom-ingest.toml:ro
         environment:
-            - INFLUX_URL=http://influxdb:8086
+            - KOM_INGEST_CONFIG=/app/kom-ingest.toml
+            - INFLUX_URL=http://localhost:8086
             - INFLUX_BUCKET=${INFLUXDB_BUCKET}
             # Write token for the weather bucket
             - INFLUX_TOKEN=${INFLUXDB_WRITE_TOKEN}
             - INFLUX_ORG=${INFLUXDB_ORG}
-            - SPEED_KPH=yes
-            - TEMP_C=yes
-            - RAIN_MM=yes
-            - PRESSURE_HPA=yes
-            - MET_OFFICE_WOW_ENABLED=no
         restart: unless-stopped
-    
+
     kom:
         container_name: kom
         image: drkno/kom:latest
@@ -74,24 +87,71 @@ services:
             - TZ=${TZ}
             - LAT=${LAT}
             - LONG=${LONG}
+            # The `location` from kom-ingest.toml to show
+            - LOCATION=${LOCATION}
+            # Also show readings stored before kom-ingest (they have no location)
+            - LOCATION_INCLUDE_UNTAGGED=true
+            - SITE_NAME=${SITE_NAME}
+            # Optional: name for the console's own indoor sensor (default "Inside")
+            - INDOOR_NAME=${INDOOR_NAME}
+            # Optional: a BOM radar loop, e.g. IDR713 and "Sydney (Terrey Hills) 128 km".
+            # Leave RADAR_ID unset to hide the Radar tab.
+            - RADAR_ID=${RADAR_ID}
+            - RADAR_NAME=${RADAR_NAME}
         restart: unless-stopped
 ```
 
+`kom` settings (all also available as command-line flags; `kom --help`):
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `INFLUX_URL`, `INFLUX_ORG`, `INFLUX_BUCKET`, `INFLUX_TOKEN` | yes | Where the readings are |
+| `LAT`, `LONG` | yes | Station position, for sunrise and sunset |
+| `LOCATION` | no | Location to show. Unset shows every point in the bucket |
+| `LOCATION_INCLUDE_UNTAGGED` | no | `true` to also show points with no location tag |
+| `SITE_NAME` | no | Place name in the header and page title |
+| `INDOOR_NAME` | no | Name of the console's indoor sensor when there are several rooms |
+| `RADAR_ID`, `RADAR_NAME` | no | BOM radar product and its description |
+
+Run `kom-ingest --dry-run` to print what it would write instead of writing it.
+
+### Moving from ecowitt_listener
+
+`kom-ingest` writes the same measurement, field names and tags (`model`,
+`submitted_by`) as the `bentasker12/ecowitt_listener` container, plus a
+`location` tag. To switch, stop the listener, start `kom-ingest` on the port
+the gateway already uploads to, and set `LOCATION_INCLUDE_UNTAGGED=true` so
+older readings stay visible.
+
+The published listener image gets several units wrong, which `kom-ingest`
+doesn't, so correct its old data before switching (multiply each field
+in place, up to the switch-over time):
+
+| Fields | Listener stored | Multiply by |
+| --- | --- | --- |
+| `windspeedkph`, `windgustkph`, `maxdailygustkph` | mph | 1.609344 |
+| `baromrelhpa`, `baromabshpa` | hPa via 33.6585 per inHg | 33.8639 / 33.6585 |
+| `vpd` | inHg | 3.38639 (to kPa) |
+| `tf_ch1`..`tf_ch8`, `tf_co2` | °F | convert to °C |
+| `*_piezo` rain (not `srain_piezo`) | inches | 25.4 |
+
 ### Security notes
 
-- **Use separate, least-privilege InfluxDB tokens.** Give the listener a token
+- **Use separate, least-privilege InfluxDB tokens.** Give `kom-ingest` a token
   that can only write to the weather bucket, and KOM a token that can only read
   it. That way a leaked KOM token can't alter or delete data:
 
   ```sh
-  influx auth create --org "$INFLUXDB_ORG" --write-bucket "$BUCKET_ID" --description ecowitt_listener
+  influx auth create --org "$INFLUXDB_ORG" --write-bucket "$BUCKET_ID" --description kom-ingest
   influx auth create --org "$INFLUXDB_ORG" --read-bucket "$BUCKET_ID" --description kom
   ```
 
-- **Don't expose the listener or InfluxDB to the internet.** Only KOM's port
-  needs to be public. Ideally put it behind a reverse proxy that terminates TLS.
-- KOM runs as an unprivileged user (`65534`) and listens on port 5000 inside the
-  container.
+- **Don't expose `kom-ingest` or InfluxDB to the internet.** Ecowitt uploads
+  are unauthenticated, so use the source's `allow` list (and optionally
+  `passkey`) and keep the port on your LAN. Only KOM's port needs to be public.
+  Ideally put it behind a reverse proxy that terminates TLS.
+- Both programs run as an unprivileged user (`65534`). KOM listens on port 5000
+  inside the container.
 
 ## Manually starting
 
@@ -100,8 +160,10 @@ services:
 cd backend/
 cargo fetch
 cargo build
-export $(cat .env | xargs)
-./target/debug/kom
+./target/debug/kom          # reads backend/.env
+
+## Collector (prints instead of writing)
+./target/debug/kom-ingest --config ../kom-ingest.toml --dry-run
 
 # Frontend
 cd frontend/

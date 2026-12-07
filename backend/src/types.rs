@@ -1,5 +1,50 @@
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// A room's readings in one row of the rooms queries.
+#[derive(Debug, Deserialize, Clone)]
+pub(crate) struct RoomRecordFlux {
+    #[serde(alias = "_time")]
+    pub(crate) time: DateTime<FixedOffset>,
+    pub(crate) room: String,
+    // A field nobody reported is a missing column, so default to None.
+    #[serde(default)]
+    pub(crate) tempc: Option<f64>,
+    #[serde(default)]
+    pub(crate) humidity: Option<f64>,
+}
+
+/// One (room, field) pair that has reported recently.
+#[derive(Debug, Deserialize, Clone)]
+pub(crate) struct RoomSeriesFlux {
+    pub(crate) room: String,
+    #[serde(rename = "_field")]
+    pub(crate) field: String,
+}
+
+/// A room's reading for one hour.
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
+pub(crate) struct RoomReading {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tempc: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) humidity: Option<f64>,
+}
+
+/// A room today: its latest reading and the day's range.
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq)]
+pub(crate) struct RoomToday {
+    pub(crate) time: Option<DateTime<FixedOffset>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tempc: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) humidity: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) mintemp: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) maxtemp: Option<f64>,
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub(crate) struct HourRecordFlux {
@@ -34,6 +79,9 @@ pub(crate) struct HourRecordWithDerivedTypes {
     pub(crate) solarradiation: f64,
     pub(crate) feelslike: f64,
     pub(crate) feelslikein: f64,
+    /// Extra indoor rooms by name; empty when there are none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) rooms: BTreeMap<String, RoomReading>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -59,6 +107,8 @@ pub(crate) struct TodayDataWithDerivedTypes {
     pub(crate) solarradiation: f64,
     pub(crate) feelslike: f64,
     pub(crate) feelslikein: f64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) rooms: BTreeMap<String, RoomToday>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -136,6 +186,7 @@ impl Default for HourRecordWithDerivedTypes {
             solarradiation: f64::MIN,
             feelslike: f64::MIN,
             feelslikein: f64::MIN,
+            rooms: BTreeMap::new(),
         }
     }
 }
@@ -185,6 +236,7 @@ impl Default for TodayDataWithDerivedTypes {
             solarradiation: f64::MIN,
             feelslike: f64::MIN,
             feelslikein: f64::MIN,
+            rooms: BTreeMap::new(),
         }
     }
 }

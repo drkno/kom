@@ -26,7 +26,8 @@ const mockValuesForTesting: TodayData = {
   sunset: todayAt(18),
   maxuv: 6,
   feelslike: 21,
-  feelslikein: 24
+  feelslikein: 24,
+  rooms: { 'Living room': { tempc: 23, mintemp: 21, maxtemp: 25, time: new Date().toISOString() } },
 };
 
 const loadToday = async(): Promise<TodayData> => {

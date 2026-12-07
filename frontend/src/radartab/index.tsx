@@ -40,7 +40,7 @@ const PlayIcon: React.FC<{ playing: boolean }> = ({ playing }) => (
     </svg>
 );
 
-const RadarTab: React.FC<{ today?: TodayData }> = ({ today }) => {
+const RadarTab: React.FC<{ today?: TodayData; radarName: string }> = ({ today, radarName }) => {
     const [manifest, setManifest] = useState<RadarManifest | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [frameIndex, setFrameIndex] = useState(0);
@@ -167,7 +167,7 @@ const RadarTab: React.FC<{ today?: TodayData }> = ({ today }) => {
                         <p className="muted" style={{ fontSize: 12, marginTop: 10 }}>Colours follow the Bureau of Meteorology's radar scale.</p>
                     </div>
                     <div className="side-card muted" style={{ fontSize: 13, lineHeight: 1.6 }}>
-                        {count > 0 ? `${count} frames` : 'Frames'} from the Sydney (Terrey Hills) 128 km radar. The loop refreshes every 3 minutes while this page is open.
+                        {count > 0 ? `${count} frames` : 'Frames'} from the {radarName ? `${radarName} ` : ''}radar. The loop refreshes every 3 minutes while this page is open.
                         <div style={{ marginTop: 8 }}>Source: Bureau of Meteorology</div>
                     </div>
                 </aside>

@@ -1,11 +1,22 @@
 import React from 'react';
 import { Temporal } from 'temporal-polyfill';
 import type { HourRecord, TodayData } from '../api';
-import { INDOOR_SOURCES } from '../api/indoor.tsx';
+import { useIndoorSources } from '../api/indoor.tsx';
 import { clock, duration, fmt, uvLevel, uvScalePosition, windName, windNameLong } from '../util/weather.tsx';
 
+/** "as of 13:05" when a room's last reading is well behind the station's. */
+const staleness = (readingTime: string | undefined, stationTime: string): string | false => {
+    if (!readingTime) return false;
+    try {
+        const lag = Temporal.Instant.from(stationTime).since(Temporal.Instant.from(readingTime)).total('minutes');
+        return lag > 20 && `as of ${clock(readingTime)}`;
+    } catch {
+        return false;
+    }
+};
+
 const InsideCard: React.FC<{ today: TodayData }> = ({ today }) => {
-    const rooms = INDOOR_SOURCES.map(source => ({ source, reading: source.current(today) }));
+    const rooms = useIndoorSources().map(source => ({ source, reading: source.current(today) }));
     return (
         <section className="card card--inside" aria-labelledby="inside-title">
             <div className="card__head">
@@ -21,6 +32,7 @@ const InsideCard: React.FC<{ today: TodayData }> = ({ today }) => {
                             reading.feels != null && `Feels ${fmt(reading.feels)}°`,
                             reading.humidity != null && `${fmt(reading.humidity, 0)}%`,
                             reading.min != null && reading.max != null && `${fmt(reading.min)}–${fmt(reading.max)}° today`,
+                            staleness(reading.time, today.time),
                         ].filter(Boolean).join(' · ')}
                     </div>
                 </div>

@@ -3,7 +3,7 @@ import type { TodayData } from '../api';
 import { WeatherGlyph, WindArrow, RainDrop } from '../common/Icons.tsx';
 import { dewPoint } from '../util';
 import { conditionFor, fmt, uvLevel, windName, type Scene } from '../util/weather.tsx';
-import { LOCATION } from '../shell/SkyBand.tsx';
+import { useSite } from '../api/site.tsx';
 
 const dateLine = (iso: string) => {
     try {
@@ -15,6 +15,7 @@ const dateLine = (iso: string) => {
 };
 
 const TodayHero: React.FC<{ today: TodayData; scene: Scene }> = ({ today, scene }) => {
+    const site = useSite();
     const uv = uvLevel(today.uv);
     const rain = today.totalrainmm ?? 0;
     const stats = [
@@ -45,7 +46,7 @@ const TodayHero: React.FC<{ today: TodayData; scene: Scene }> = ({ today, scene 
     return (
         <>
             <section className="hero" aria-label="Current conditions">
-                <div className="hero__place">{LOCATION} · {dateLine(today.time)}</div>
+                <div className="hero__place">{[site.name, dateLine(today.time)].filter(Boolean).join(' · ')}</div>
                 <div className="hero__main">
                     <div className="hero__temp">{fmt(today.tempc)}°</div>
                     <div className="hero__cond">

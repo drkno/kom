@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { HourRecord } from '../api';
-import { INDOOR_SOURCES, indoorLabel } from '../api/indoor.tsx';
+import { indoorLabel, useIndoorSources, type IndoorSource } from '../api/indoor.tsx';
 import { dewPoint } from '../util';
 import { fmt, toZoned, uvLevel, weekday, windName } from '../util/weather.tsx';
 import { WindArrow } from './Icons.tsx';
@@ -18,20 +18,20 @@ interface Row {
 
 const num = (value: number | undefined, places = 1) => (value == null ? '--' : fmt(value, places));
 
-const ROWS: Row[] = [
+const rowsFor = (sources: IndoorSource[]): Row[] => [
     { group: 'Outdoor', label: 'Outside °C', cell: r => num(r.tempc) },
     { group: 'Outdoor', label: 'Feels like °C', cell: r => num(r.feelslike) },
-    ...INDOOR_SOURCES.flatMap((source): Row[] => [
-        { group: 'Indoor', label: `${indoorLabel(source)} °C`, cell: r => num(source.hourly.temp(r)) },
-        ...(source.hourly.feels ? [{ group: 'Indoor' as const, label: `${indoorLabel(source)} feels °C`, cell: (r: HourRecord) => num(source.hourly.feels!(r)) }] : []),
+    ...sources.flatMap((source): Row[] => [
+        { group: 'Indoor', label: `${indoorLabel(source, sources)} °C`, cell: r => num(source.hourly.temp(r)) },
+        ...(source.hourly.feels ? [{ group: 'Indoor' as const, label: `${indoorLabel(source, sources)} feels °C`, cell: (r: HourRecord) => num(source.hourly.feels!(r)) }] : []),
     ]),
     { group: 'Rain', label: 'Rain mm', cell: r => <span style={(r.totalrainmm ?? 0) > 0 ? { color: 'var(--rain-fg)', fontWeight: 600 } : undefined}>{num(r.totalrainmm)}</span> },
     { group: 'Wind', label: 'Direction', cell: r => <span className="wind-cell"><WindArrow direction={r.winddir} />{windName(r.winddir)}</span> },
     { group: 'Wind', label: 'Wind kph', cell: r => num(r.windspeedkph, 0) },
     { group: 'Wind', label: 'Gusts kph', cell: r => num(r.windgustkph, 0) },
     { group: 'Humidity & UV', label: 'Humidity %', cell: r => num(r.humidity, 0) },
-    ...INDOOR_SOURCES.flatMap((source): Row[] => source.hourly.humidity
-        ? [{ group: 'Humidity & UV', label: `${indoorLabel(source)} humidity %`, cell: r => num(source.hourly.humidity!(r), 0) }]
+    ...sources.flatMap((source): Row[] => source.hourly.humidity
+        ? [{ group: 'Humidity & UV', label: `${indoorLabel(source, sources)} humidity %`, cell: r => num(source.hourly.humidity!(r), 0) }]
         : []),
     { group: 'Humidity & UV', label: 'Dew point °C', cell: r => dewPoint(r.tempc, r.humidity) },
     {
@@ -55,7 +55,9 @@ const HourlyTable: React.FC<{ records: HourRecord[]; highlightLast?: boolean; ti
         }
     }, [highlightLast, records.length]);
 
-    const rows = ROWS.filter(row => filter === 'All' || row.group === filter);
+    const sources = useIndoorSources();
+    const allRows = useMemo(() => rowsFor(sources), [sources]);
+    const rows = allRows.filter(row => filter === 'All' || row.group === filter);
     const columns = records.map((record, index) => {
         const time = toZoned(record.time);
         const isDayStart = index === 0 || time.hour === 0;

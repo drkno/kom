@@ -1,0 +1,36 @@
+# kom-ingest sources. Copy to kom-ingest.toml and edit; point KOM_INGEST_CONFIG
+# at it. InfluxDB settings come from the environment (INFLUX_URL, INFLUX_ORG,
+# INFLUX_BUCKET, INFLUX_TOKEN), as for kom itself.
+#
+# Every source names the `location` it measures. It is written as a tag, so one
+# bucket can hold several sites; set kom's LOCATION to the one it should show.
+# Letters, digits, '-', '_' and '.' only.
+
+# Local address ECHONET Lite requests are sent from. Devices reply to port
+# 3610, so keep that port. Only used when an echonet source is configured.
+# echonet_bind = "0.0.0.0:3610"
+
+# An Ecowitt gateway (GW1000/GW1100/GW2000...). In the gateway's "Customized"
+# weather service settings choose the Ecowitt protocol, this host's address,
+# the port below and any path; upload interval 60 seconds.
+[[sources]]
+kind = "ecowitt"
+location = "home"
+listen = "0.0.0.0:8090"
+# Only accept uploads from these addresses (recommended):
+# allow = ["192.168.1.20"]
+# Only accept uploads carrying this PASSKEY (sent by the gateway with every upload):
+# passkey = "0123456789ABCDEF0123456789ABCDEF"
+# measurement = "weather"
+
+# A home air conditioner that speaks ECHONET Lite, such as a Mitsubishi
+# MAC-568IF-E / MAC-588IF-E Wi-Fi adapter with ECHONET Lite turned on in the
+# app. Writes the room temperature (and humidity, if the unit has a sensor)
+# to the `indoor` measurement and its state to `hvac`.
+[[sources]]
+kind = "echonet"
+location = "home"
+room = "Living room"
+host = "192.168.1.50"
+# interval = "60s"
+# object = "013001"   # ECHONET object: home air conditioner, instance 1
