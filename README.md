@@ -47,24 +47,26 @@ services:
             - INFLUXDB_DB=db0
             - INFLUXDB_ADMIN_USER=${INFLUXDB_USERNAME}
             - INFLUXDB_ADMIN_PASSWORD=${INFLUXDB_PASSWORD}
-        ports:
-            # For kom-ingest, which uses host networking
-            - 127.0.0.1:8086:8086
         restart: unless-stopped
 
     kom-ingest:
         container_name: kom-ingest
         image: drkno/kom:latest
         entrypoint: /app/kom-ingest
-        # Host networking lets ECHONET Lite replies (UDP 3610) reach the
-        # collector. Without echonet sources, publish the Ecowitt port instead:
-        #   ports: ["${LAN_IP}:8090:8090"]
-        network_mode: host
+        ports:
+            # Ecowitt gateway uploads. Unauthenticated, so bind to your LAN
+            # address only, never 0.0.0.0 / the internet.
+            - ${LAN_IP}:8090:8090
+            # ECHONET Lite: devices send their replies to port 3610 on this
+            # host, so it must be published (only needed for echonet sources).
+            - ${LAN_IP}:3610:3610/udp
+        depends_on:
+            - influxdb
         volumes:
             - ./kom-ingest.toml:/app/kom-ingest.toml:ro
         environment:
             - KOM_INGEST_CONFIG=/app/kom-ingest.toml
-            - INFLUX_URL=http://localhost:8086
+            - INFLUX_URL=http://influxdb:8086
             - INFLUX_BUCKET=${INFLUXDB_BUCKET}
             # Write token for the weather bucket
             - INFLUX_TOKEN=${INFLUXDB_WRITE_TOKEN}

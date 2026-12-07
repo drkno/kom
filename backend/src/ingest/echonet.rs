@@ -1,9 +1,10 @@
 //! Polls ECHONET Lite home air conditioners (class 0x0130) over UDP.
 //!
 //! Each poll sends one Get request for the properties below and waits for
-//! the reply. Devices answer to port 3610 on the requesting host, often from
-//! a different source port, so one socket bound to 3610 is shared by every
-//! ECHONET source.
+//! the reply. Devices send replies to port 3610 on the requesting host,
+//! whatever port the request came from (and often from a source port other
+//! than 3610), so one socket bound to 3610 is shared by every ECHONET source.
+//! In a container, publish UDP 3610 so those replies are forwarded in.
 
 use super::config::EchonetConfig;
 use super::line::{FieldValue, Point, now_ns};
@@ -197,10 +198,10 @@ impl Client {
             while let Ok(received) =
                 tokio::time::timeout_at(deadline, socket.recv_from(&mut buffer)).await
             {
-                let (len, from) = received?;
-                if from.ip().to_canonical() != host {
-                    continue;
-                }
+                // Replies are matched by transaction id and object, not by
+                // sender: NAT or a port proxy in front of a container can
+                // change the address a reply appears to come from.
+                let (len, _from) = received?;
                 if let Some(reading) = parse_reply(&buffer[..len], tid, object) {
                     return Ok(reading);
                 }
