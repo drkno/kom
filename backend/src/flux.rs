@@ -1,7 +1,7 @@
 use crate::types::{CurrentFlux, HourRecordFlux, MonthRecordFlux, RoomRecordFlux, RoomSeriesFlux};
+use crate::zone::Zone;
 use crate::{ApiError, ServerState};
-use chrono::{DateTime, Offset, SecondsFormat, TimeDelta, TimeZone, Utc};
-use chrono_tz::Tz;
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use std::sync::Arc;
 
 /// Which location's readings to read. Points written by `kom-ingest` carry a
@@ -38,7 +38,7 @@ impl LocationFilter {
 pub(crate) fn build_rooms_hourly_flux(
     bucket: &str,
     location: &LocationFilter,
-    tz: Tz,
+    tz: &Zone,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> String {
@@ -123,7 +123,7 @@ pub(crate) async fn query_room_series(
 /// Only windows given `location: tz` use it. Setting Flux's global
 /// `location` option instead stops InfluxDB from aggregating in storage,
 /// which made long ranges many times slower.
-fn zone_preamble(tz: Tz) -> String {
+fn zone_preamble(tz: &Zone) -> String {
     format!(
         "import \"timezone\"\n\ntz = timezone.location(name: \"{}\")\n",
         tz.name()
@@ -140,15 +140,11 @@ fn flux_time(t: DateTime<Utc>) -> String {
 /// Splits `[start, end)` where `tz` changes its UTC offset (daylight saving),
 /// returning each piece with its offset in seconds east of UTC.
 pub(crate) fn offset_spans(
-    tz: Tz,
+    tz: &Zone,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Vec<(DateTime<Utc>, DateTime<Utc>, i32)> {
-    let offset = |t: DateTime<Utc>| {
-        tz.offset_from_utc_datetime(&t.naive_utc())
-            .fix()
-            .local_minus_utc()
-    };
+    let offset = |t: DateTime<Utc>| tz.offset_seconds(t);
     let mut spans = Vec::new();
     let (mut from, mut current) = (start, offset(start));
     let mut day = start;
@@ -194,7 +190,7 @@ fn in_storage(
     bucket: &str,
     measurement: &str,
     location: &LocationFilter,
-    tz: Tz,
+    tz: &Zone,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     fields: &[&str],
@@ -328,7 +324,7 @@ pub(crate) async fn query_current(
 pub(crate) fn build_range_flux(
     bucket: &str,
     location: &LocationFilter,
-    tz: Tz,
+    tz: &Zone,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> String {
@@ -461,7 +457,7 @@ pub(crate) async fn query_flux(
 pub(crate) fn build_monthly_flux(
     bucket: &str,
     location: &LocationFilter,
-    tz: Tz,
+    tz: &Zone,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> String {

@@ -3,6 +3,7 @@ mod flux;
 mod radar;
 mod sites;
 mod types;
+mod zone;
 
 use axum::{
     Json, Router,
@@ -11,7 +12,7 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
-use chrono::{DateTime, FixedOffset, NaiveTime, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use clap::Parser;
 use dotenvy::dotenv;
 use serde::{Deserialize, Serialize};
@@ -316,7 +317,7 @@ async fn past(
     let flux = build_range_flux(
         &state.bucket,
         &site.filter,
-        site.timezone,
+        &site.timezone,
         utc(&start),
         utc(&end),
     );
@@ -339,7 +340,7 @@ async fn past(
     let rooms_flux = build_rooms_hourly_flux(
         &state.bucket,
         &site.filter,
-        site.timezone,
+        &site.timezone,
         utc(&start),
         utc(&end),
     );
@@ -359,18 +360,13 @@ async fn today(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let site = state.site(params.location.as_deref())?;
     // "Today" is the location's own day, whatever zone the server is in.
-    let now = Utc::now().with_timezone(&site.timezone);
-    let midnight = site
-        .timezone
-        .from_local_datetime(&now.date_naive().and_time(NaiveTime::MIN))
-        .earliest()
-        .unwrap_or(now)
-        .fixed_offset();
+    let now = site.timezone.local(Utc::now());
+    let midnight = site.timezone.start_of_day(now.date_naive());
     let (start, end) = (midnight.to_rfc3339(), now.to_rfc3339());
     let flux = build_range_flux(
         &state.bucket,
         &site.filter,
-        site.timezone,
+        &site.timezone,
         midnight.to_utc(),
         now.to_utc(),
     );
@@ -413,11 +409,11 @@ async fn today(
     // No sunrise/sunset exists during polar day or night.
     result.sunrise = solar_day
         .event_time(SolarEvent::Sunrise)
-        .map(|t| t.with_timezone(&site.timezone).to_rfc3339())
+        .map(|t| site.timezone.local(t).to_rfc3339())
         .unwrap_or_default();
     result.sunset = solar_day
         .event_time(SolarEvent::Sunset)
-        .map(|t| t.with_timezone(&site.timezone).to_rfc3339())
+        .map(|t| site.timezone.local(t).to_rfc3339())
         .unwrap_or_default();
     result.feelslike = feels_like_temperature(result.tempc, result.humidity, result.windspeedkph);
     result.feelslikein = feels_like_temperature(result.tempinc, result.humidityin, 0_f64);
@@ -484,7 +480,7 @@ async fn monthly(
     let flux = build_monthly_flux(
         &state.bucket,
         &site.filter,
-        site.timezone,
+        &site.timezone,
         utc(&key.0),
         utc(&key.1),
     );
@@ -794,6 +790,7 @@ async fn main() {
 mod tests {
     use super::*;
     use crate::flux::{LocationFilter, offset_spans};
+    use crate::zone::Zone;
 
     fn range(start: &str, end: &str) -> RangeParams {
         RangeParams {
@@ -877,7 +874,7 @@ mod tests {
         let flux = build_monthly_flux(
             "weather",
             &only,
-            chrono_tz::Australia::Melbourne,
+            &Zone::get("Australia/Melbourne").unwrap(),
             utc("2026-01-01T00:00:00Z"),
             utc("2026-02-01T00:00:00Z"),
         );
@@ -890,12 +887,12 @@ mod tests {
     fn queries_window_in_the_site_zone_without_disabling_pushdown() {
         let all = LocationFilter::All;
         // Adelaide: +10:30 in summer, +9:30 from 5 April 2026.
-        let zone = chrono_tz::Australia::Adelaide;
+        let zone = Zone::get("Australia/Adelaide").unwrap();
         let (start, end) = (utc("2026-03-01T00:00:00Z"), utc("2026-05-01T00:00:00Z"));
         for flux in [
-            build_monthly_flux("weather", &all, zone, start, end),
-            build_range_flux("weather", &all, zone, start, end),
-            build_rooms_hourly_flux("weather", &all, zone, start, end),
+            build_monthly_flux("weather", &all, &zone, start, end),
+            build_range_flux("weather", &all, &zone, start, end),
+            build_rooms_hourly_flux("weather", &all, &zone, start, end),
         ] {
             // The global option makes InfluxDB skip in-storage aggregation.
             assert!(!flux.contains("option location"));
@@ -930,10 +927,10 @@ mod tests {
 
     #[test]
     fn offset_spans_split_at_daylight_saving_changes() {
-        let sydney = chrono_tz::Australia::Sydney;
+        let sydney = Zone::get("Australia/Sydney").unwrap();
         // Clocks went forward at 2am on 4 October 2026 (16:00 UTC the day before).
         let spans = offset_spans(
-            sydney,
+            &sydney,
             utc("2026-10-01T00:00:00Z"),
             utc("2026-10-10T00:00:00Z"),
         );
@@ -954,7 +951,7 @@ mod tests {
         );
         // Two years: two changes a year.
         let spans = offset_spans(
-            sydney,
+            &sydney,
             utc("2025-01-01T00:00:00Z"),
             utc("2027-01-01T00:00:00Z"),
         );
@@ -966,7 +963,7 @@ mod tests {
         );
         // No changes at all.
         let brisbane = offset_spans(
-            chrono_tz::Australia::Brisbane,
+            &Zone::get("Australia/Brisbane").unwrap(),
             utc("2025-01-01T00:00:00Z"),
             utc("2027-01-01T00:00:00Z"),
         );
