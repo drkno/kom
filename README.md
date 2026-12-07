@@ -150,7 +150,11 @@ in place, up to the switch-over time):
 
 - **Don't expose `kom-ingest` or InfluxDB to the internet.** Ecowitt uploads
   are unauthenticated, so use the source's `allow` list (and optionally
-  `passkey`) and keep the port on your LAN. Only KOM's port needs to be public.
+  `passkey`) and keep the port on your LAN. Uploads are limited to one per
+  sender every 5 seconds and 200 numeric fields with plain names.
+- For `echonet` sources, set `strict_sender = true` when replies keep their
+  real source address (published Docker ports normally do), so forged replies
+  from elsewhere are ignored. Only KOM's port needs to be public.
   Ideally put it behind a reverse proxy that terminates TLS.
 - Both programs run as an unprivileged user (`65534`). KOM listens on port 5000
   inside the container.

@@ -67,7 +67,7 @@ impl Point {
 
     /// Renders the point. Tags are sorted, as Influx recommends.
     pub fn to_line(&self) -> String {
-        let mut line = escape(&self.measurement, &[',', ' ']);
+        let mut line = escape(&self.measurement, &[',', ' ', '\\']);
         let mut tags = self.tags.clone();
         tags.sort();
         for (key, value) in &tags {
@@ -95,7 +95,7 @@ impl Point {
 }
 
 fn escape_key(s: &str) -> String {
-    escape(s, &[',', '=', ' '])
+    escape(s, &[',', '=', ' ', '\\'])
 }
 
 fn escape(s: &str, special: &[char]) -> String {
@@ -147,6 +147,15 @@ mod tests {
             .float("a", f64::NAN)
             .float("b", 1.5);
         assert_eq!(point.to_line(), "weather b=1.5 1");
+    }
+
+    #[test]
+    fn escapes_trailing_backslashes() {
+        let line = Point::new("m", 1)
+            .tag("t", "a\\")
+            .float("f\\", 1.0)
+            .to_line();
+        assert_eq!(line, r"m,t=a\\ f\\=1.0 1");
     }
 
     #[test]

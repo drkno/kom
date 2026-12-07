@@ -13,6 +13,9 @@ use tokio::sync::mpsc;
 /// Most points held while Influx is unreachable: a day of one-minute
 /// uploads from a handful of sources.
 const MAX_PENDING: usize = 10_000;
+/// Batches queued for the writer task; more are dropped, so a flood of
+/// uploads while Influx is slow can't grow memory.
+const QUEUE_BATCHES: usize = 1_000;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 
 pub enum Sink {
@@ -26,25 +29,34 @@ pub enum Sink {
 
 #[derive(Clone)]
 pub struct Writer {
-    tx: mpsc::UnboundedSender<Vec<Point>>,
+    tx: mpsc::Sender<Vec<Point>>,
 }
 
 impl Writer {
     /// Starts the background writer task.
     pub fn spawn(sink: Sink) -> Self {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(QUEUE_BATCHES);
         tokio::spawn(run(sink, rx));
         Self { tx }
     }
 
     pub fn send(&self, points: Vec<Point>) {
-        if !points.is_empty() && self.tx.send(points).is_err() {
-            tracing::error!("writer has stopped; points dropped");
+        if points.is_empty() {
+            return;
+        }
+        match self.tx.try_send(points) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                tracing::warn!("write queue full; points dropped");
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                tracing::error!("writer has stopped; points dropped");
+            }
         }
     }
 }
 
-async fn run(sink: Sink, mut rx: mpsc::UnboundedReceiver<Vec<Point>>) {
+async fn run(sink: Sink, mut rx: mpsc::Receiver<Vec<Point>>) {
     let mut pending: VecDeque<String> = VecDeque::new();
     let mut ticker = tokio::time::interval(FLUSH_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

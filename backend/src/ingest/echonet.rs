@@ -178,11 +178,19 @@ impl Client {
         let socket = UdpSocket::bind(address).await?;
         Ok(Arc::new(Self {
             socket: Mutex::new(socket),
-            tid: AtomicU16::new(1),
+            // A random start makes transaction ids harder to guess, so a
+            // forged reply is less likely to be accepted.
+            tid: AtomicU16::new(random_u16()),
         }))
     }
 
-    pub async fn poll(&self, host: IpAddr, object: [u8; 3]) -> std::io::Result<Reading> {
+    /// With `strict_sender`, replies not sent from `host` are ignored.
+    pub async fn poll(
+        &self,
+        host: IpAddr,
+        object: [u8; 3],
+        strict_sender: bool,
+    ) -> std::io::Result<Reading> {
         // One request in flight at a time, so a reply can't reach the wrong poller.
         let socket = self.socket.lock().await;
         let mut buffer = [0u8; 1500];
@@ -198,10 +206,13 @@ impl Client {
             while let Ok(received) =
                 tokio::time::timeout_at(deadline, socket.recv_from(&mut buffer)).await
             {
-                // Replies are matched by transaction id and object, not by
-                // sender: NAT or a port proxy in front of a container can
-                // change the address a reply appears to come from.
-                let (len, _from) = received?;
+                // Replies are matched by transaction id and object, and by
+                // sender only on request: NAT or a port proxy in front of a
+                // container can change the address a reply appears to come from.
+                let (len, from) = received?;
+                if strict_sender && from.ip().to_canonical() != host.to_canonical() {
+                    continue;
+                }
                 if let Some(reading) = parse_reply(&buffer[..len], tid, object) {
                     return Ok(reading);
                 }
@@ -212,6 +223,13 @@ impl Client {
             format!("no ECHONET Lite reply from {host}"),
         ))
     }
+}
+
+fn random_u16() -> u16 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish() as u16
 }
 
 /// Polls one air conditioner every `config.interval`, forever.
@@ -225,7 +243,7 @@ pub async fn run(config: EchonetConfig, client: Arc<Client>, writer: Writer) {
     tracing::info!(host = %config.host, room = %config.room, "polling ECHONET Lite");
     loop {
         ticker.tick().await;
-        match client.poll(config.host, object).await {
+        match client.poll(config.host, object, config.strict_sender).await {
             Ok(reading) => {
                 if failing {
                     tracing::info!(host = %config.host, "ECHONET Lite device answering again");

@@ -94,6 +94,10 @@ pub struct EchonetConfig {
         deserialize_with = "deserialize_duration"
     )]
     pub interval: Duration,
+    /// Only accept replies whose source address is `host`. Leave off if NAT
+    /// or a proxy in front of kom-ingest changes the sender's address.
+    #[serde(default)]
+    pub strict_sender: bool,
 }
 
 fn default_echonet_bind() -> SocketAddr {

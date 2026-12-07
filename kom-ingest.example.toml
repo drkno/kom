@@ -18,7 +18,8 @@
 kind = "ecowitt"
 location = "home"
 listen = "0.0.0.0:8090"
-# Only accept uploads from these addresses (recommended):
+# Only accept uploads from these addresses. Strongly recommended: without it
+# anyone who can reach the port can write readings.
 # allow = ["192.168.1.20"]
 # Only accept uploads carrying this PASSKEY (sent by the gateway with every upload):
 # passkey = "0123456789ABCDEF0123456789ABCDEF"
@@ -35,3 +36,6 @@ room = "Living room"
 host = "192.168.1.50"
 # interval = "60s"
 # object = "013001"   # ECHONET object: home air conditioner, instance 1
+# Only accept replies sent from `host` (harder to forge). Turn on unless NAT
+# or a proxy in front of kom-ingest changes the sender address:
+# strict_sender = true
