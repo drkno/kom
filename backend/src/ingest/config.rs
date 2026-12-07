@@ -89,7 +89,10 @@ pub struct EchonetConfig {
     /// air conditioner on the device.
     #[serde(default = "default_eoj")]
     pub object: String,
-    #[serde(default = "default_interval", with = "humantime_serde")]
+    #[serde(
+        default = "default_interval",
+        deserialize_with = "deserialize_duration"
+    )]
     pub interval: Duration,
 }
 
@@ -103,6 +106,40 @@ fn default_weather_measurement() -> String {
 
 fn default_eoj() -> String {
     "013001".to_string()
+}
+
+/// Parses durations such as "60s", "2m", "1h" or "1m30s" (whole numbers of
+/// hours, minutes and seconds).
+pub fn parse_duration(text: &str) -> Option<Duration> {
+    let mut total = 0u64;
+    let mut number = String::new();
+    let mut any = false;
+    for c in text.trim().chars() {
+        if c.is_ascii_digit() {
+            number.push(c);
+            continue;
+        }
+        let unit = match c {
+            'h' => 3600,
+            'm' => 60,
+            's' => 1,
+            _ => return None,
+        };
+        let value: u64 = number.parse().ok()?;
+        total = total.checked_add(value.checked_mul(unit)?)?;
+        number.clear();
+        any = true;
+    }
+    (any && number.is_empty()).then(|| Duration::from_secs(total))
+}
+
+fn deserialize_duration<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+    let text = String::deserialize(d)?;
+    parse_duration(&text).ok_or_else(|| {
+        serde::de::Error::custom(format!(
+            "invalid duration {text:?}; use e.g. \"60s\", \"2m\" or \"1m30s\""
+        ))
+    })
 }
 
 fn default_interval() -> Duration {
@@ -233,6 +270,26 @@ mod tests {
         };
         assert_eq!(echonet.interval, Duration::from_secs(120));
         assert_eq!(echonet.object_bytes().unwrap(), [0x01, 0x30, 0x01]);
+    }
+
+    #[test]
+    fn parses_durations() {
+        assert_eq!(parse_duration("60s"), Some(Duration::from_secs(60)));
+        assert_eq!(parse_duration("2m"), Some(Duration::from_secs(120)));
+        assert_eq!(parse_duration("1h"), Some(Duration::from_secs(3600)));
+        assert_eq!(parse_duration(" 1m30s "), Some(Duration::from_secs(90)));
+        for bad in [
+            "",
+            "60",
+            "s",
+            "1.5m",
+            "-1s",
+            "1 m",
+            "5d",
+            "99999999999999999999h",
+        ] {
+            assert_eq!(parse_duration(bad), None, "accepted {bad:?}");
+        }
     }
 
     #[test]
