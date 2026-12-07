@@ -24,6 +24,10 @@ listen = "0.0.0.0:8090"
 # Only accept uploads carrying this PASSKEY (sent by the gateway with every upload):
 # passkey = "0123456789ABCDEF0123456789ABCDEF"
 # measurement = "weather"
+# Each upload also gets `rainmm`, the rain since the previous upload. This file
+# keeps the gauge's last running total so the rain across a restart is still
+# counted; it must be writable (in a container, put it on a volume).
+# state_file = "/app/state/ecowitt-home.rain"
 
 # A home air conditioner that speaks ECHONET Lite, such as a Mitsubishi
 # MAC-568IF-E / MAC-588IF-E Wi-Fi adapter with ECHONET Lite turned on in the

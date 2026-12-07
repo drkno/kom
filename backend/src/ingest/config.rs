@@ -19,6 +19,7 @@
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -74,6 +75,10 @@ pub struct EcowittConfig {
     /// Measurement to write to.
     #[serde(default = "default_weather_measurement")]
     pub measurement: String,
+    /// File keeping the gauge's last running rain total, so the rain since
+    /// the last reading before a restart is still counted. Must be writable.
+    #[serde(default)]
+    pub state_file: Option<PathBuf>,
 }
 
 /// Polls an ECHONET Lite home air conditioner (e.g. a Mitsubishi Wi-Fi
@@ -199,6 +204,7 @@ impl IngestConfig {
             return Err(ConfigError::Invalid("no [[sources]] configured".into()));
         }
         let mut listens = HashSet::new();
+        let mut state_files = HashSet::new();
         let mut rooms = HashSet::new();
         for source in &self.sources {
             let location = match source {
@@ -211,6 +217,14 @@ impl IngestConfig {
                     }
                     if c.measurement.trim().is_empty() {
                         return Err(ConfigError::Invalid("measurement must not be empty".into()));
+                    }
+                    if let Some(path) = &c.state_file
+                        && !state_files.insert(path)
+                    {
+                        return Err(ConfigError::Invalid(format!(
+                            "two ecowitt sources share the state file {}",
+                            path.display()
+                        )));
                     }
                     &c.location
                 }
