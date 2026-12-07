@@ -181,11 +181,9 @@ pub(crate) fn offset_spans(
 
 /// Points of `fields` in `measurement` between `start` and `end`, reduced by
 /// `func` to the site's local hours or days (`every`: "1h" or "1d"), stamped
-/// with each window's start, and grouped by `group`, sorted by time. Grouping
-/// by measurement and field merges series (the gateway's address and tags
-/// have changed over time); no columns keeps each series apart. Either way a
-/// series can still have two rows for one local window, where daylight saving
-/// split it.
+/// with each window's start, and merged across series (the gateway's address
+/// and tags have changed over time), sorted by time. A series can still have
+/// two rows for one local window, where daylight saving split it.
 ///
 /// InfluxDB aggregates in storage, without sending each reading to the
 /// query engine, only for fixed windows. So the range is cut where the
@@ -215,17 +213,11 @@ fn in_storage(
         .map(|f| format!("r._field == \"{f}\""))
         .collect::<Vec<_>>()
         .join(" or ");
-    let group = if group.is_empty() {
-        // Each series, with the pieces' differing bounds left out of the key.
-        r#"columns: ["_start", "_stop", "_time", "_value"], mode: "except""#.to_string()
-    } else {
-        let columns = group
-            .iter()
-            .map(|c| format!("\"{c}\""))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("columns: [{columns}]")
-    };
+    let group = group
+        .iter()
+        .map(|c| format!("\"{c}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
     let pieces = offset_spans(tz, start, end)
         .into_iter()
         .map(|(from, to, offset)| {
@@ -251,69 +243,8 @@ fn in_storage(
     };
     format!(
         r#"{tables}
-|> group({group})
+|> group(columns: [{group}])
 |> sort(columns: ["_time"])"#
-    )
-}
-
-/// Rain that fell in each of the site's local hours or days (`every`) from
-/// `start` to `end`, one table per series, stamped with each window's start
-/// (daylight saving can split a window in two).
-///
-/// `totalrainmm` is a running total that can go back to zero at any time,
-/// so rain is how much it rose, from the window's first reading to its last
-/// and since the previous window's last. Where it fell, it was reset and
-/// counted up again from zero: the rain is then the rise to the highest
-/// reading before the reset plus the value after it. Series are kept apart
-/// so two of them reporting in one window (as when the gateway's address
-/// changed) aren't compared with each other.
-fn rain_steps(
-    bucket: &str,
-    location: &LocationFilter,
-    tz: Tz,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-    every: &str,
-) -> String {
-    let stored = |func: &str| {
-        let readings = in_storage(
-            bucket,
-            "weather",
-            location,
-            tz,
-            start,
-            end,
-            &["totalrainmm"],
-            func,
-            every,
-            &[],
-        );
-        format!("{readings}\n    |> set(key: \"_field\", value: \"{func}\")")
-    };
-    let (first, last, max) = (stored("first"), stored("last"), stored("max"));
-    format!(
-        r#"union(tables: [
-    {first},
-    {last},
-    {max},
-])
-|> group(columns: ["_start", "_stop", "_time", "_value", "_field"], mode: "except")
-|> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-|> sort(columns: ["_time"])
-|> duplicate(column: "last", as: "step")
-|> difference(columns: ["step"], keepFirst: true)
-|> map(fn: (r) => {{
-    // A series' first window has no previous one. Rebuilt from the step, the
-    // previous reading can be off by rounding, so a drop only counts as a
-    // reset beyond the gauge's resolution (0.1 mm or more).
-    previous = if exists r.step then r.last - r.step else r.first
-    since = if previous - r.first > 0.01 then r.first
-        else if r.first > previous then r.first - previous
-        else 0.0
-    within = if r.max - r.last > 0.01 then r.max - r.first + r.last else r.last - r.first
-    return {{r with _value: since + within}}
-}})
-|> keep(columns: ["_time", "_value"])"#
     )
 }
 
@@ -427,7 +358,9 @@ pub(crate) fn build_range_flux(
     let gusts = hourly(&["windgustkph"], "max", "max");
     let highs = hourly(&["tempc", "tempinc", "uv"], "max", "max");
     let lows = hourly(&["tempc", "tempinc"], "min", "min");
-    let rain = rain_steps(bucket, location, tz, early, end, "1h");
+    // `rainmm` is the rain since the previous reading (see
+    // kom::ingest::rain), so an hour's rain is its sum.
+    let rain = hourly(&["rainmm"], "sum", "sum");
     let means = hourly(
         &[
             "tempc",
@@ -479,12 +412,8 @@ highs = {highs}
 lows = {lows}
 |> map(fn: (r) => ({{r with _field: r._field + "min"}}))
 
-// Rain that fell in each hour, summed over series.
+// Rain that fell in each hour.
 rain = {rain}
-|> group()
-|> aggregateWindow(every: 1h, fn: sum, createEmpty: false, location: tz)
-|> set(key: "_measurement", value: "weather")
-|> set(key: "_field", value: "rainmm")
 
 means = {means}
 
@@ -568,19 +497,11 @@ pub(crate) fn build_monthly_flux(
     let daily_min = stored(start, without_uv, "min", "1d");
     let hourly_mean = stored(start, without_uv, "mean", "1h");
     // A day earlier, so the first day's rain has a counter to start from.
-    let daily_rain = rain_steps(
-        bucket,
-        location,
-        tz,
-        start - TimeDelta::days(1),
-        end,
-        "1d",
-    );
+    let daily_rain = stored(start, &["rainmm"], "sum", "1d");
     let tidy = r#"|> group(columns: ["_time"])
 |> pivot(rowKey:["_time"], columnKey:["_field"], valueColumn:"_value")
 |> sort(columns:["_time"])"#;
     let dropped = r#"|> drop(columns: ["_model", "_field", "_start", "_stop", "_value", "_measurement", "submitted_by"])"#;
-    let start = flux_time(start);
     format!(
         r#"{zone}
 daily_max = {daily_max}
@@ -616,10 +537,8 @@ minimums = daily_min
 {tidy}
 |> drop(columns: ["_model", "_field", "_start", "_stop", "_value", "submitted_by"])
 
-// Rain on each day, from a day early so rain between the last reading
-// before the range and the first in it is counted.
+// Rain on each day: `rainmm` is the rain since the previous reading.
 rainy_days = {daily_rain}
-|> filter(fn: (r) => r._time >= {start})
 |> group()
 |> aggregateWindow(every: 1d, fn: sum, timeSrc: "_start", location: tz)
 |> fill(value: 0.0)

@@ -7,9 +7,13 @@
 //! and after the switch lines up in one series. Fields whose names carry no
 //! unit (`tf_ch1`, `rrain_piezo`, `vpd`, ...) keep their names but are still
 //! converted (to °C, mm and kPa).
+//!
+//! Each upload with a running rain total (`totalrainmm`) also gets `rainmm`,
+//! the rain since the previous upload (see [`super::rain`]).
 
 use super::config::EcowittConfig;
-use super::line::{Point, now_ns};
+use super::line::{FieldValue, Point, now_ns};
+use super::rain::RainCounter;
 use super::writer::Writer;
 use axum::{
     Router,
@@ -42,6 +46,7 @@ struct Listener {
     config: EcowittConfig,
     writer: Writer,
     last_upload: Mutex<HashMap<IpAddr, Instant>>,
+    rain: Mutex<RainCounter>,
 }
 
 impl Listener {
@@ -142,6 +147,19 @@ fn convert(key: &str, value: f64) -> (String, f64) {
     (key.to_string(), value)
 }
 
+/// Adds `rainmm`, the rain since the last upload, to a point carrying the
+/// running total. The first upload has nothing to compare with and gets none.
+pub fn add_rain(point: Point, counter: &mut RainCounter) -> Point {
+    let total = point.fields().iter().find_map(|(name, value)| match value {
+        FieldValue::Float(v) if name == "totalrainmm" => Some(*v),
+        _ => None,
+    });
+    match total.and_then(|total| counter.next(total)) {
+        Some(rain) => point.float("rainmm", rain),
+        None => point,
+    }
+}
+
 fn fahrenheit_to_celsius(value: f64) -> f64 {
     (value - 32.0) * 5.0 / 9.0
 }
@@ -181,6 +199,10 @@ async fn receive(
     ) else {
         return StatusCode::BAD_REQUEST;
     };
+    let point = add_rain(
+        point,
+        &mut listener.rain.lock().unwrap_or_else(|e| e.into_inner()),
+    );
     tracing::debug!(%sender, fields = point.fields().len(), "ecowitt upload");
     listener.writer.send(vec![point]);
     StatusCode::OK
@@ -190,10 +212,12 @@ async fn receive(
 /// configured path doesn't matter: any path is accepted.
 pub async fn run(config: EcowittConfig, writer: Writer) -> std::io::Result<()> {
     let address = config.listen;
+    let rain = Mutex::new(RainCounter::load(config.state_file.clone()));
     let listener = Arc::new(Listener {
         config,
         writer,
         last_upload: Mutex::new(HashMap::new()),
+        rain,
     });
     let app = Router::new()
         .fallback(any(receive))
@@ -211,7 +235,6 @@ pub async fn run(config: EcowittConfig, writer: Writer) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ingest::line::FieldValue;
 
     fn field(point: &Point, name: &str) -> f64 {
         match point.fields().iter().find(|(k, _)| k == name) {
@@ -323,6 +346,32 @@ mod tests {
             .collect();
         let point = to_point(&form, "weather", "home", "1.2.3.4", 1).unwrap();
         assert_eq!(point.fields().len(), MAX_FIELDS);
+    }
+
+    #[test]
+    fn adds_the_rain_since_the_last_upload() {
+        let upload = |total: &str| {
+            let form: Vec<(String, String)> =
+                serde_urlencoded::from_str(&format!("totalrainin={total}&tempf=60")).unwrap();
+            to_point(&form, "weather", "home", "1.2.3.4", 1).unwrap()
+        };
+        let rain = |point: &Point| {
+            point.fields().iter().find_map(|(k, v)| match v {
+                FieldValue::Float(v) if k == "rainmm" => Some(*v),
+                _ => None,
+            })
+        };
+        let mut counter = RainCounter::load(None);
+        assert_eq!(rain(&add_rain(upload("1.000"), &mut counter)), None);
+        let after = add_rain(upload("1.010"), &mut counter);
+        assert!((rain(&after).unwrap() - 0.254).abs() < 1e-9);
+        // Reset: 0.02 in counted since.
+        let reset = add_rain(upload("0.020"), &mut counter);
+        assert!((rain(&reset).unwrap() - 0.508).abs() < 1e-9);
+        // Uploads without the total are left alone.
+        let form = vec![("tempf".to_string(), "60".to_string())];
+        let point = to_point(&form, "weather", "home", "1.2.3.4", 1).unwrap();
+        assert_eq!(rain(&add_rain(point, &mut counter)), None);
     }
 
     #[test]

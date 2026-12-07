@@ -881,9 +881,9 @@ mod tests {
             utc("2026-01-01T00:00:00Z"),
             utc("2026-02-01T00:00:00Z"),
         );
-        // Every read in the monthly script: daily highs and lows, hourly
-        // means, and the rain counter's first, last and highest each day.
-        assert_eq!(flux.matches("r.location == \"home\"").count(), 6);
+        // Every read in the monthly script: daily highs, lows and rain, and
+        // hourly means.
+        assert_eq!(flux.matches("r.location == \"home\"").count(), 4);
     }
 
     #[test]

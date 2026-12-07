@@ -26,7 +26,9 @@ KOM is two programs in one image:
   understands:
   - `ecowitt`: uploads from an Ecowitt gateway (GW1000/GW1100/GW2000 with a
     WS69 or similar), using the gateway's "Customized" Ecowitt-protocol upload.
-    Readings are converted to metric and written to the `weather` measurement.
+    Readings are converted to metric and written to the `weather` measurement,
+    along with `rainmm`: the rain since the previous upload, worked out from
+    the gauge's running total (which can go back to zero at any time).
   - `echonet`: polls an ECHONET Lite air conditioner (e.g. a Mitsubishi Wi-Fi
     adapter with ECHONET Lite turned on) for its room temperature. Each one
     appears in the UI as an extra indoor room.
@@ -66,6 +68,8 @@ services:
             - influxdb
         volumes:
             - ./kom-ingest.toml:/app/kom-ingest.toml:ro
+            # Writable, for the sources' `state_file`s
+            - ./kom-ingest-state:/app/state
         environment:
             - KOM_INGEST_CONFIG=/app/kom-ingest.toml
             - INFLUX_URL=http://influxdb:8086
@@ -130,6 +134,35 @@ in place, up to the switch-over time):
 | `vpd` | inHg | 3.38639 (to kPa) |
 | `tf_ch1`..`tf_ch8`, `tf_co2` | °F | convert to °C |
 | `*_piezo` rain (not `srain_piezo`) | inches | 25.4 |
+
+### Rain from before `rainmm`
+
+KOM adds up `rainmm` for rainfall. Readings written before `kom-ingest` wrote
+it (by the listener, or older versions of `kom-ingest`) only have the running
+total `totalrainmm`. Work out `rainmm` for them once, after the new
+`kom-ingest` has written its first `rainmm`: back up the bucket, then run this
+with a token that can write to it, setting `stop` to the time of that first
+`rainmm` (the readings before it, including `kom-ingest`'s very first one,
+are filled in):
+
+```flux
+from(bucket: "weather")
+|> range(start: 0, stop: 2026-12-08T00:00:00Z)
+|> filter(fn: (r) => r._measurement == "weather" and r._field == "totalrainmm")
+|> group(columns: ["location"])
+|> sort(columns: ["_time"])
+|> duplicate(column: "_value", as: "total")
+|> difference(keepFirst: true)
+// A fall of more than 0.01 mm is the total being reset and counting up
+// from zero again, so all of the new total is rain.
+|> map(fn: (r) => ({r with _field: "rainmm", _value:
+    if not exists r._value then 0.0
+    else if r._value < -0.01 then r.total
+    else if r._value > 0.0 then r._value
+    else 0.0}))
+|> drop(columns: ["total"])
+|> to(bucket: "weather")
+```
 
 ### Security notes
 
