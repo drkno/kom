@@ -7,7 +7,7 @@
 
 use crate::flux::LocationFilter;
 use crate::radar::{self, RadarCache};
-use chrono_tz::Tz;
+use crate::zone::Zone;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -60,7 +60,7 @@ pub(crate) struct Site {
     pub(crate) name: String,
     pub(crate) filter: LocationFilter,
     pub(crate) coordinates: Coordinates,
-    pub(crate) timezone: Tz,
+    pub(crate) timezone: Zone,
     pub(crate) indoor_name: String,
     pub(crate) radar: Option<(Arc<RadarCache>, String)>,
 }
@@ -97,9 +97,8 @@ pub(crate) fn build_sites(
             .timezone
             .clone()
             .unwrap_or_else(|| default_timezone.to_string());
-        let timezone: Tz = zone_name
-            .parse()
-            .map_err(|_| format!("location {id:?}: unknown time zone {zone_name:?}"))?;
+        let timezone = Zone::get(&zone_name)
+            .ok_or_else(|| format!("location {id:?}: unknown time zone {zone_name:?}"))?;
         let radar = match location.radar_id.filter(|r| !r.is_empty()) {
             Some(radar_id) if !radar::is_valid_radar_id(&radar_id) => {
                 return Err(format!(
@@ -167,13 +166,13 @@ radar_id = "IDR643"
         let sites = build_sites(parse_config(TWO).unwrap(), "UTC").unwrap();
         assert_eq!(sites.len(), 2);
         assert_eq!(sites[0].id, "home");
-        assert_eq!(sites[0].timezone, chrono_tz::Australia::Melbourne);
+        assert_eq!(sites[0].timezone, Zone::get("Australia/Melbourne").unwrap());
         assert_eq!(
             sites[0].radar.as_ref().unwrap().1,
             "Melbourne (Laverton) 128 km"
         );
         assert_eq!(sites[0].indoor_name, "Inside");
-        assert_eq!(sites[1].timezone, chrono_tz::Australia::Adelaide);
+        assert_eq!(sites[1].timezone, Zone::get("Australia/Adelaide").unwrap());
         assert!(matches!(&sites[1].filter, LocationFilter::Only { id, .. } if id == "beach"));
     }
 
@@ -192,7 +191,7 @@ radar_id = "IDR643"
     fn missing_timezone_uses_the_default() {
         let text = TWO.replace("timezone = \"Australia/Adelaide\"\n", "");
         let sites = build_sites(parse_config(&text).unwrap(), "Australia/Perth").unwrap();
-        assert_eq!(sites[1].timezone, chrono_tz::Australia::Perth);
+        assert_eq!(sites[1].timezone, Zone::get("Australia/Perth").unwrap());
     }
 
     #[test]
