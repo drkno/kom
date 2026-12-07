@@ -1,7 +1,7 @@
 import React from 'react';
 import type { Temporal } from 'temporal-polyfill';
 import type { HourRecord } from '../api';
-import { INDOOR_COLOURS, INDOOR_SOURCES, indoorLabel } from '../api/indoor.tsx';
+import { INDOOR_COLOURS, indoorLabel, useIndoorSources, type IndoorSource } from '../api/indoor.tsx';
 import { lastValue, seriesMax, seriesMin, seriesSum, toSlots, type Series } from '../api/series.tsx';
 import HoverChart, { type ChartLine, type ChartTick } from './HoverChart.tsx';
 import { fmt, windName } from '../util/weather.tsx';
@@ -45,18 +45,19 @@ interface Metric {
     zeroBase?: boolean;
     legend?: string;
     main: (r: HourRecord) => number | undefined;
-    extras?: (records: HourRecord[], slot: (pick: (r: HourRecord) => number | undefined) => Series) => ChartLine[];
+    extras?: (sources: IndoorSource[], slot: (pick: (r: HourRecord) => number | undefined) => Series) => ChartLine[];
 }
 
 const indoorLines = (
+    sources: IndoorSource[],
     slot: (pick: (r: HourRecord) => number | undefined) => Series,
-    pickFor: (source: typeof INDOOR_SOURCES[number]) => ((r: HourRecord) => number | undefined) | undefined,
+    pickFor: (source: IndoorSource) => ((r: HourRecord) => number | undefined) | undefined,
     unit: string,
     places: number,
-): ChartLine[] => INDOOR_SOURCES.flatMap((source, i) => {
+): ChartLine[] => sources.flatMap((source, i) => {
     const pick = pickFor(source);
     return pick ? [{
-        name: indoorLabel(source), color: INDOOR_COLOURS[i % INDOOR_COLOURS.length], unit, places,
+        name: indoorLabel(source, sources), color: INDOOR_COLOURS[i % INDOOR_COLOURS.length], unit, places,
         values: slot(pick), dash: '5 4', width: 1.5,
     }] : [];
 });
@@ -64,11 +65,11 @@ const indoorLines = (
 const METRICS: Metric[] = [
     {
         key: 'temp', label: 'Temperature', mainName: 'Outside', color: 'var(--c-temp)', unit: '°', places: 1, height: 190,
-        legend: 'Outside · feels like (dashed) · inside (grey)',
+        legend: 'Outside · feels like (dashed) · inside (dashed)',
         main: r => r.tempc,
-        extras: (_records, slot) => [
+        extras: (sources, slot) => [
             { name: 'Feels like', color: 'var(--c-feels)', unit: '°', places: 1, values: slot(r => r.feelslike), dash: '4 3', width: 1.5 },
-            ...indoorLines(slot, s => s.hourly.temp, '°', 1),
+            ...indoorLines(sources, slot, s => s.hourly.temp, '°', 1),
         ],
     },
     { key: 'rain', label: 'Rain', mainName: 'Rain', color: 'var(--c-rain)', unit: ' mm', places: 1, height: 64, zeroBase: true, main: r => r.totalrainmm },
@@ -76,7 +77,7 @@ const METRICS: Metric[] = [
         key: 'wind', label: 'Wind', mainName: 'Speed', color: 'var(--c-wind)', unit: ' kph', places: 0, height: 64, zeroBase: true,
         legend: 'Speed · gusts (dashed)',
         main: r => r.windspeedkph,
-        extras: (_records, slot) => [
+        extras: (_sources, slot) => [
             { name: 'Gusts', color: 'var(--c-wind)', unit: ' kph', places: 0, values: slot(r => r.windgustkph), dash: '3 3', width: 1.25 },
         ],
     },
@@ -84,7 +85,7 @@ const METRICS: Metric[] = [
         key: 'humidity', label: 'Humidity', mainName: 'Outside', color: 'var(--c-humidity)', unit: '%', places: 0, height: 64,
         legend: 'Outside · inside (dashed)',
         main: r => r.humidity,
-        extras: (_records, slot) => indoorLines(slot, s => s.hourly.humidity, '%', 0),
+        extras: (sources, slot) => indoorLines(sources, slot, s => s.hourly.humidity, '%', 0),
     },
     { key: 'uv', label: 'UV index', mainName: 'UV index', color: 'var(--c-uv)', unit: '', places: 0, height: 64, zeroBase: true, main: r => r.uv },
     { key: 'solar', label: 'Solar', mainName: 'Solar', color: 'var(--c-solar)', unit: ' W/m²', places: 0, height: 64, zeroBase: true, main: r => r.solarradiation },
@@ -93,6 +94,7 @@ const METRICS: Metric[] = [
 const MetricLanes: React.FC<Props> = ({
     records, start, labels, ticks, nights, nowFrac, summary, comparison, headline = {},
 }) => {
+    const sources = useIndoorSources();
     const slots = labels.length;
     const slot = (pick: (r: HourRecord) => number | undefined) => toSlots(records, start, slots, pick);
     const latestWindDir = [...records].reverse().find(r => r.winddir != null)?.winddir;
@@ -107,7 +109,7 @@ const MetricLanes: React.FC<Props> = ({
 
                 const lines: ChartLine[] = [
                     { name: metric.mainName, color: metric.color, unit: metric.unit, places: metric.places, values: main, area: true, width: 2.5 },
-                    ...(metric.extras?.(records, slot) ?? []),
+                    ...(metric.extras?.(sources, slot) ?? []),
                 ];
                 if (compareSeries && comparison) {
                     lines.push({ name: comparison.label, color: 'var(--cmp-line)', unit: metric.unit, places: metric.places, values: compareSeries, dash: '2 3', width: 2 });

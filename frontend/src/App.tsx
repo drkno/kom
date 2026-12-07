@@ -11,10 +11,12 @@ import RadarTab from './radartab/index.tsx';
 import StatsTab from './statstab/index.tsx';
 import Loading from './common/Loading.tsx';
 import { sceneFor } from './util/weather.tsx';
+import { useSite } from './api/site.tsx';
 
 const App: React.FC = () => {
     // Advances every few minutes so every tab refreshes itself while left open.
     const now = useNow();
+    const site = useSite();
     const result = loadToday(now);
     const today = result.loading ? undefined : result.value;
     const scene = sceneFor(today);
@@ -31,7 +33,7 @@ const App: React.FC = () => {
                     <Routes>
                         <Route path="/" element={today ? <TodayTab today={today} now={now} /> : <Loading label="Loading current conditions" />} />
                         <Route path="/past" element={<PastTab now={now} />} />
-                        <Route path="/radar" element={<RadarTab today={today} />} />
+                        {site.radar && <Route path="/radar" element={<RadarTab today={today} radarName={site.radar.name} />} />}
                         <Route path="/stats" element={<StatsTab />} />
                         <Route path="*" element={<Navigate to="/" replace />} />
                     </Routes>

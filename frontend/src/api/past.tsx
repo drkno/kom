@@ -15,7 +15,8 @@ const mockValuesForTesting: HourRecord[] = [
         winddir: 270.0,
         rainratemm: 2,
         totalrainmm: 2,
-        uv: 5
+        uv: 5,
+        rooms: { 'Living room': { tempc: 24 } },
     },
     {
         time: '2023-10-01T01:00:00Z',

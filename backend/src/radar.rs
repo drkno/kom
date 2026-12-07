@@ -14,7 +14,6 @@ use suppaftp::tokio::AsyncFtpStream;
 const FTP_HOST: &str = "ftp.bom.gov.au:21";
 const FRAMES_DIR: &str = "/anon/gen/radar";
 const OVERLAYS_DIR: &str = "/anon/gen/radar_transparencies";
-const RADAR_ID: &str = "IDR713"; // 128km Sydney (Terrey Hills)
 const OVERLAY_NAMES: [&str; 3] = ["background", "topography", "locations"];
 const MAX_FRAMES: usize = 6;
 const CACHE_TTL: Duration = Duration::from_secs(3 * 60);
@@ -35,6 +34,8 @@ struct CachedImage {
 }
 
 pub struct RadarCache {
+    /// BOM product id, e.g. IDR713 (Sydney, Terrey Hills, 128 km).
+    radar_id: String,
     manifest: Mutex<Option<(Instant, RadarManifest)>>,
     images: Mutex<HashMap<String, CachedImage>>,
     /// Held for the duration of a refresh so concurrent requests share one
@@ -42,9 +43,16 @@ pub struct RadarCache {
     refresh: tokio::sync::Mutex<()>,
 }
 
-impl Default for RadarCache {
-    fn default() -> Self {
+/// BOM radar ids are short and alphanumeric (IDR713); anything else would
+/// end up in FTP paths.
+pub fn is_valid_radar_id(id: &str) -> bool {
+    (4..=10).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+impl RadarCache {
+    pub fn new(radar_id: String) -> Self {
         Self {
+            radar_id,
             manifest: Mutex::new(None),
             images: Mutex::new(HashMap::new()),
             refresh: tokio::sync::Mutex::new(()),
@@ -95,7 +103,10 @@ async fn fetch_file(stream: &mut AsyncFtpStream, dir: &str, name: &str) -> Resul
     Ok(bytes)
 }
 
-async fn list_frame_names(stream: &mut AsyncFtpStream) -> Result<Vec<String>, String> {
+async fn list_frame_names(
+    stream: &mut AsyncFtpStream,
+    radar_id: &str,
+) -> Result<Vec<String>, String> {
     stream
         .cwd(FRAMES_DIR)
         .await
@@ -105,7 +116,7 @@ async fn list_frame_names(stream: &mut AsyncFtpStream) -> Result<Vec<String>, St
         .await
         .map_err(|e| format!("Failed to list {FRAMES_DIR}: {e}"))?;
 
-    let prefix = format!("{RADAR_ID}.T.");
+    let prefix = format!("{radar_id}.T.");
     let mut frames: Vec<String> = names
         .into_iter()
         .filter(|name| name.starts_with(&prefix) && name.ends_with(".png"))
@@ -153,7 +164,7 @@ impl RadarCache {
 
     async fn refresh_manifest(&self) -> Result<RadarManifest, String> {
         let mut stream = connect().await?;
-        let frames = list_frame_names(&mut stream).await?;
+        let frames = list_frame_names(&mut stream, &self.radar_id).await?;
         if frames.is_empty() {
             return Err("No radar frames currently published".to_string());
         }
@@ -174,7 +185,7 @@ impl RadarCache {
             match fetch_file(
                 &mut stream,
                 OVERLAYS_DIR,
-                &format!("{RADAR_ID}.{overlay}.png"),
+                &format!("{}.{overlay}.png", self.radar_id),
             )
             .await
             {

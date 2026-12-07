@@ -4,9 +4,8 @@ import { useTheme } from '../theme.tsx';
 import { ThemeIcon, WeatherGlyph } from '../common/Icons.tsx';
 import { conditionFor, fmt, type Scene } from '../util/weather.tsx';
 import type { TodayData } from '../api';
-import { INDOOR_SOURCES } from '../api/indoor.tsx';
-
-export const LOCATION = 'Crows Nest, Sydney';
+import { useIndoorSources } from '../api/indoor.tsx';
+import { useSite } from '../api/site.tsx';
 
 const STARS = Array.from({ length: 14 }, (_, i) => ({
     left: `${(i * 37 + 11) % 97}%`,
@@ -40,12 +39,14 @@ const TABS = [
 
 const TopBar: React.FC = () => {
     const { theme, toggle } = useTheme();
+    const site = useSite();
+    const tabs = TABS.filter(tab => tab.to !== '/radar' || site.radar);
     const dark = theme === 'dark';
     return (
         <header className="topbar">
             <NavLink to="/" className="brand">KOM<small>Knox of Meteorology</small></NavLink>
             <nav className="nav" aria-label="Sections">
-                {TABS.map(tab => <NavLink key={tab.to} to={tab.to} end={tab.to === '/'}>{tab.label}</NavLink>)}
+                {tabs.map(tab => <NavLink key={tab.to} to={tab.to} end={tab.to === '/'}>{tab.label}</NavLink>)}
             </nav>
             <button type="button" className="icon-btn" onClick={toggle} aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}>
                 <ThemeIcon dark={dark} />
@@ -56,10 +57,12 @@ const TopBar: React.FC = () => {
 
 /** Compact current conditions, shown in the band on every tab except Today. */
 export const MiniNow: React.FC<{ today?: TodayData; scene: Scene }> = ({ today, scene }) => {
-    const inside = today ? INDOOR_SOURCES[0]?.current(today).temp : undefined;
+    const site = useSite();
+    const sources = useIndoorSources();
+    const inside = today ? sources[0]?.current(today).temp : undefined;
     return (
         <div className="mini-now">
-            <span style={{ opacity: 0.88 }}>{LOCATION}</span>
+            {site.name && <span style={{ opacity: 0.88 }}>{site.name}</span>}
             {today && (
                 <span className="mini-now__temp">
                     <WeatherGlyph scene={scene} size={24} />

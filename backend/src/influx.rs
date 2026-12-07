@@ -1,8 +1,9 @@
-//! Minimal InfluxDB v2 query client.
+//! Minimal InfluxDB v2 client.
 //!
 //! Replaces the unmaintained `influxdb2` crate. Our Flux queries already
 //! pivot each result row into a complete record, so all we need is to POST
-//! the query and deserialize each CSV row into a struct with serde.
+//! the query and deserialize each CSV row into a struct with serde. Writes
+//! take pre-formatted line protocol (see `crate::ingest::line`).
 
 use serde::de::DeserializeOwned;
 use std::time::Duration;
@@ -37,6 +38,8 @@ pub enum InfluxError {
 
 pub struct InfluxClient {
     http: reqwest::Client,
+    base_url: String,
+    org: String,
     query_url: reqwest::Url,
     auth_header: reqwest::header::HeaderValue,
 }
@@ -44,18 +47,47 @@ pub struct InfluxClient {
 impl InfluxClient {
     pub fn new(url: &str, org: &str, token: &str) -> Result<Self, InfluxError> {
         let http = reqwest::Client::builder().timeout(QUERY_TIMEOUT).build()?;
-        let query_url = reqwest::Url::parse_with_params(
-            &format!("{}/api/v2/query", url.trim_end_matches('/')),
-            [("org", org)],
-        )
-        .map_err(|e| InfluxError::BadUrl(e.to_string()))?;
+        let base_url = url.trim_end_matches('/').to_string();
+        let query_url =
+            reqwest::Url::parse_with_params(&format!("{base_url}/api/v2/query"), [("org", org)])
+                .map_err(|e| InfluxError::BadUrl(e.to_string()))?;
         let mut auth_header = reqwest::header::HeaderValue::from_str(&format!("Token {token}"))?;
         auth_header.set_sensitive(true);
         Ok(Self {
             http,
+            base_url,
+            org: org.to_string(),
             query_url,
             auth_header,
         })
+    }
+
+    /// Writes line protocol (one point per line, nanosecond timestamps) to
+    /// `bucket`. Influx rejects the whole batch if any line is malformed.
+    pub async fn write(&self, bucket: &str, lines: &str) -> Result<(), InfluxError> {
+        let url = reqwest::Url::parse_with_params(
+            &format!("{}/api/v2/write", self.base_url),
+            [
+                ("org", self.org.as_str()),
+                ("bucket", bucket),
+                ("precision", "ns"),
+            ],
+        )
+        .map_err(|e| InfluxError::BadUrl(e.to_string()))?;
+        let response = self
+            .http
+            .post(url)
+            .header(reqwest::header::AUTHORIZATION, self.auth_header.clone())
+            .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .body(lines.to_string())
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(InfluxError::Http { status, body });
+        }
+        Ok(())
     }
 
     /// Runs a Flux query and deserializes every result row into `T`.

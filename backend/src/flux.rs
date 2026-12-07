@@ -1,16 +1,126 @@
-use crate::types::{HourRecordFlux, MonthRecordFlux};
+use crate::types::{HourRecordFlux, MonthRecordFlux, RoomRecordFlux, RoomSeriesFlux};
 use crate::{ApiError, ServerState};
 use std::sync::Arc;
 
-pub(crate) fn build_range_flux(bucket: &str, start: &str, end: &str) -> String {
+/// Which location's readings to read. Points written by `kom-ingest` carry a
+/// `location` tag; points from before it existed have none.
+#[derive(Debug, Clone)]
+pub(crate) enum LocationFilter {
+    /// Every point in the bucket, tagged or not.
+    All,
+    /// Points tagged with this location, plus untagged ones if asked.
+    Only { id: String, include_untagged: bool },
+}
+
+impl LocationFilter {
+    /// A Flux filter step, or nothing. The id is validated at startup
+    /// (`kom::ingest::config::is_valid_location`), so it can't break out of
+    /// the string literal.
+    pub(crate) fn flux(&self) -> String {
+        match self {
+            LocationFilter::All => String::new(),
+            LocationFilter::Only {
+                id,
+                include_untagged: false,
+            } => format!("\n|> filter(fn: (r) => r.location == \"{id}\")"),
+            LocationFilter::Only {
+                id,
+                include_untagged: true,
+            } => format!("\n|> filter(fn: (r) => not exists r.location or r.location == \"{id}\")"),
+        }
+    }
+}
+
+/// Hourly mean of each room's readings, stamped like the weather rows with
+/// the end of the hour. Hours without readings are left out, not filled.
+pub(crate) fn build_rooms_hourly_flux(
+    bucket: &str,
+    location: &LocationFilter,
+    start: &str,
+    end: &str,
+) -> String {
+    let loc = location.flux();
+    format!(
+        r#"from(bucket: "{bucket}")
+|> range(start: time(v: "{start}"), stop: time(v: "{end}"))
+|> filter(fn: (r) => r._measurement == "indoor"){loc}
+|> filter(fn: (r) => r._field == "tempc" or r._field == "humidity")
+|> group(columns: ["room", "_field"])
+|> sort(columns: ["_time"])
+|> aggregateWindow(every: 1h, fn: mean, createEmpty: false)
+|> pivot(rowKey: ["_time", "room"], columnKey: ["_field"], valueColumn: "_value")
+|> group()
+|> sort(columns: ["_time"])
+"#
+    )
+}
+
+/// Every reading of each room in a range, for today's current/min/max.
+pub(crate) fn build_rooms_raw_flux(
+    bucket: &str,
+    location: &LocationFilter,
+    start: &str,
+    end: &str,
+) -> String {
+    let loc = location.flux();
+    format!(
+        r#"from(bucket: "{bucket}")
+|> range(start: time(v: "{start}"), stop: time(v: "{end}"))
+|> filter(fn: (r) => r._measurement == "indoor"){loc}
+|> filter(fn: (r) => r._field == "tempc" or r._field == "humidity")
+|> group(columns: ["room", "_field"])
+|> pivot(rowKey: ["_time", "room"], columnKey: ["_field"], valueColumn: "_value")
+|> group()
+|> sort(columns: ["_time"])
+"#
+    )
+}
+
+/// Which rooms have reported, and which fields, in the last `days` days.
+pub(crate) fn build_room_list_flux(bucket: &str, location: &LocationFilter, days: u32) -> String {
+    let loc = location.flux();
+    format!(
+        r#"from(bucket: "{bucket}")
+|> range(start: -{days}d)
+|> filter(fn: (r) => r._measurement == "indoor"){loc}
+|> filter(fn: (r) => r._field == "tempc" or r._field == "humidity")
+|> group(columns: ["room", "_field"])
+|> last()
+|> group()
+|> keep(columns: ["room", "_field"])
+"#
+    )
+}
+
+pub(crate) async fn query_rooms(
+    state: &Arc<ServerState>,
+    flux: &str,
+) -> Result<Vec<RoomRecordFlux>, ApiError> {
+    Ok(state.client.query(flux).await?)
+}
+
+pub(crate) async fn query_room_series(
+    state: &Arc<ServerState>,
+    flux: &str,
+) -> Result<Vec<RoomSeriesFlux>, ApiError> {
+    Ok(state.client.query(flux).await?)
+}
+
+pub(crate) fn build_range_flux(
+    bucket: &str,
+    location: &LocationFilter,
+    start: &str,
+    end: &str,
+) -> String {
+    let loc = location.flux();
     format!(
         r#"import "date"
 
 // Start two days early so that hours with missing values at the start of the
 // range can be filled from the last real reading, rather than defaulting to 0.
-from(bucket: "{bucket}")
+readings = from(bucket: "{bucket}")
 |> range(start: date.sub(d: 2d, from: time(v: "{start}")), stop: time(v: "{end}"))
-|> filter(fn: (r) => r._measurement == "weather")
+|> filter(fn: (r) => r._measurement == "weather"){loc}
 |> filter(fn: (r) =>
 r._field == "tempc" or r._field == "tempinc" or r._field == "humidity" or r._field == "humidityin" or
 r._field == "windspeedkph" or r._field == "windgustkph" or r._field == "winddir" or r._field == "rainratemm" or
@@ -19,7 +129,17 @@ r._field == "totalrainmm" or r._field == "uv" or r._field == "solarradiation")
 // is returned once rather than once per tag set.
 |> group(columns: ["_measurement", "_field"])
 |> sort(columns: ["_time"])
+
+// An hour's gust is its strongest one; averaging would hide the peaks.
+gusts = readings
+|> filter(fn: (r) => r._field == "windgustkph")
+|> aggregateWindow(every: 1h, fn: max, createEmpty: false)
+
+means = readings
+|> filter(fn: (r) => r._field != "windgustkph")
 |> aggregateWindow(every: 1h, fn: mean, createEmpty: false)
+
+union(tables: [means, gusts])
 |> pivot(rowKey:["_time"], columnKey:["_field"], valueColumn:"_value")
 |> sort(columns:["_time"])
 |> fill(column: "tempc", usePrevious: true)
@@ -58,14 +178,24 @@ pub(crate) async fn query_flux(
     Ok(state.client.query(flux).await?)
 }
 
-pub(crate) fn build_monthly_flux(bucket: &str, start: &str, end: &str) -> String {
+pub(crate) fn build_monthly_flux(
+    bucket: &str,
+    location: &LocationFilter,
+    start: &str,
+    end: &str,
+) -> String {
+    let loc = location.flux();
     format!(
         r#"maximums = from(bucket: "{bucket}")
 |> range(start: time(v: "{start}"), stop: time(v: "{end}"))
-|> filter(fn: (r) => r._measurement == "weather")
+|> filter(fn: (r) => r._measurement == "weather"){loc}
 |> filter(fn: (r) =>
 r._field == "tempc" or r._field == "tempinc" or r._field == "humidity" or r._field == "humidityin" or
 r._field == "uv" or r._field == "solarradiation")
+|> aggregateWindow(every: 1mo, fn: max, createEmpty: false, timeSrc: "_start")
+// Merge series of one field with different tags (location, gateway
+// address). Aggregating each series first keeps the query pushed down.
+|> group(columns: ["_measurement", "_field"])
 |> aggregateWindow(every: 1mo, fn: max, createEmpty: false, timeSrc: "_start")
 |> group(columns: ["_time"])
 |> pivot(rowKey:["_time"], columnKey:["_field"], valueColumn:"_value")
@@ -74,10 +204,14 @@ r._field == "uv" or r._field == "solarradiation")
 
 mean_maximums = from(bucket: "{bucket}")
 |> range(start: time(v: "{start}"), stop: time(v: "{end}"))
-|> filter(fn: (r) => r._measurement == "weather")
+|> filter(fn: (r) => r._measurement == "weather"){loc}
 |> filter(fn: (r) =>
 r._field == "tempc" or r._field == "tempinc" or r._field == "humidity" or r._field == "humidityin" or
 r._field == "uv" or r._field == "solarradiation")
+|> aggregateWindow(every: 1d, fn: max, createEmpty: false, timeSrc: "_start")
+// Merge series of one field with different tags (location, gateway
+// address). Aggregating each series first keeps the query pushed down.
+|> group(columns: ["_measurement", "_field"])
 |> aggregateWindow(every: 1d, fn: max, createEmpty: false, timeSrc: "_start")
 |> aggregateWindow(every: 1mo, fn: mean, createEmpty: false, timeSrc: "_start")
 |> group(columns: ["_time"])
@@ -87,10 +221,14 @@ r._field == "uv" or r._field == "solarradiation")
 
 averages = from(bucket: "{bucket}")
 |> range(start: time(v: "{start}"), stop: time(v: "{end}"))
-|> filter(fn: (r) => r._measurement == "weather")
+|> filter(fn: (r) => r._measurement == "weather"){loc}
 |> filter(fn: (r) =>
 r._field == "tempc" or r._field == "tempinc" or r._field == "humidity" or r._field == "humidityin" or
 r._field == "solarradiation")
+|> aggregateWindow(every: 1mo, fn: mean, createEmpty: false, timeSrc: "_start")
+// Merge series of one field with different tags (location, gateway
+// address). Aggregating each series first keeps the query pushed down.
+|> group(columns: ["_measurement", "_field"])
 |> aggregateWindow(every: 1mo, fn: mean, createEmpty: false, timeSrc: "_start")
 |> group(columns: ["_time"])
 |> pivot(rowKey:["_time"], columnKey:["_field"], valueColumn:"_value")
@@ -99,10 +237,14 @@ r._field == "solarradiation")
 
 mean_minimums = from(bucket: "{bucket}")
 |> range(start: time(v: "{start}"), stop: time(v: "{end}"))
-|> filter(fn: (r) => r._measurement == "weather")
+|> filter(fn: (r) => r._measurement == "weather"){loc}
 |> filter(fn: (r) =>
 r._field == "tempc" or r._field == "tempinc" or r._field == "humidity" or r._field == "humidityin" or
 r._field == "solarradiation")
+|> aggregateWindow(every: 1d, fn: min, createEmpty: false, timeSrc: "_start")
+// Merge series of one field with different tags (location, gateway
+// address). Aggregating each series first keeps the query pushed down.
+|> group(columns: ["_measurement", "_field"])
 |> aggregateWindow(every: 1d, fn: min, createEmpty: false, timeSrc: "_start")
 |> aggregateWindow(every: 1mo, fn: mean, createEmpty: false, timeSrc: "_start")
 |> group(columns: ["_time"])
@@ -112,10 +254,14 @@ r._field == "solarradiation")
 
 minimums = from(bucket: "{bucket}")
 |> range(start: time(v: "{start}"), stop: time(v: "{end}"))
-|> filter(fn: (r) => r._measurement == "weather")
+|> filter(fn: (r) => r._measurement == "weather"){loc}
 |> filter(fn: (r) =>
 r._field == "tempc" or r._field == "tempinc" or r._field == "humidity" or r._field == "humidityin" or
 r._field == "solarradiation")
+|> aggregateWindow(every: 1mo, fn: min, createEmpty: false, timeSrc: "_start")
+// Merge series of one field with different tags (location, gateway
+// address). Aggregating each series first keeps the query pushed down.
+|> group(columns: ["_measurement", "_field"])
 |> aggregateWindow(every: 1mo, fn: min, createEmpty: false, timeSrc: "_start")
 |> group(columns: ["_time"])
 |> pivot(rowKey:["_time"], columnKey:["_field"], valueColumn:"_value")
@@ -124,7 +270,7 @@ r._field == "solarradiation")
 
 rainy_days = from(bucket: "{bucket}")
 |> range(start: time(v: "{start}"), stop: time(v: "{end}"))
-|> filter(fn: (r) => r._measurement == "weather")
+|> filter(fn: (r) => r._measurement == "weather"){loc}
 |> filter(fn: (r) => r._field == "totalrainmm")
 |> difference(nonNegative: true)
 |> aggregateWindow(every: 1d, fn: sum, timeSrc: "_start")

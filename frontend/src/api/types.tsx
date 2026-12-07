@@ -1,3 +1,17 @@
+/** One extra room's reading for an hour (see `/api/site` for the list). */
+export interface RoomReading {
+  tempc?: number;
+  humidity?: number;
+}
+
+/** One extra room today: its latest reading and the day's range. */
+export interface RoomToday extends RoomReading {
+  /** When the latest reading was taken. */
+  time?: string;
+  mintemp?: number;
+  maxtemp?: number;
+}
+
 export interface HourRecord {
   time: string; // ISO string
   tempc?: number;
@@ -13,9 +27,12 @@ export interface HourRecord {
   solarradiation?: number;
   feelslike?: number;
   feelslikein?: number;
+  /** Extra rooms by name; absent when there are none. */
+  rooms?: Record<string, RoomReading>;
 }
 
-export interface TodayData extends HourRecord {
+export interface TodayData extends Omit<HourRecord, 'rooms'> {
+  rooms?: Record<string, RoomToday>;
   mintemp?: number;
   maxtemp?: number;
   mintempin?: number;

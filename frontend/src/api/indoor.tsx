@@ -1,10 +1,12 @@
+import { useMemo } from 'react';
 import type { HourRecord, TodayData } from './types.tsx';
+import { useSite, type Site } from './site.tsx';
 
 /**
- * One indoor sensor ("room"). Today there's a single source (the console's
- * built-in sensor). A future source only needs to be added to
- * INDOOR_SOURCES below: every view lists rooms from here rather than
- * reading `tempinc` / `humidityin` directly.
+ * One indoor sensor ("room"): the weather station console's own sensor,
+ * plus every extra room the site reports (e.g. an air conditioner polled by
+ * kom-ingest). Every view lists rooms from here rather than reading
+ * `tempinc` / `rooms` directly.
  */
 export interface IndoorSource {
     id: string;
@@ -24,12 +26,14 @@ export interface IndoorReading {
     humidity?: number;
     min?: number;
     max?: number;
+    /** When the reading was taken, if it may lag the rest of the page. */
+    time?: string;
 }
 
-export const INDOOR_SOURCES: IndoorSource[] = [
+export const buildIndoorSources = (site: Site): IndoorSource[] => [
     {
-        id: 'main',
-        name: 'Inside',
+        id: 'console',
+        name: site.indoorName,
         current: today => ({
             temp: today.tempinc,
             feels: today.feelslikein,
@@ -43,10 +47,34 @@ export const INDOOR_SOURCES: IndoorSource[] = [
             humidity: record => record.humidityin,
         },
     },
+    ...site.rooms.map((room): IndoorSource => ({
+        id: `room:${room.name}`,
+        name: room.name,
+        current: today => {
+            const reading = today.rooms?.[room.name];
+            return {
+                temp: reading?.tempc,
+                humidity: room.humidity ? reading?.humidity : undefined,
+                min: reading?.mintemp,
+                max: reading?.maxtemp,
+                time: reading?.time,
+            };
+        },
+        hourly: {
+            temp: record => record.rooms?.[room.name]?.tempc,
+            ...(room.humidity ? { humidity: (record: HourRecord) => record.rooms?.[room.name]?.humidity } : {}),
+        },
+    })),
 ];
+
+/** The site's indoor sources, stable between renders. */
+export const useIndoorSources = (): IndoorSource[] => {
+    const site = useSite();
+    return useMemo(() => buildIndoorSources(site), [site]);
+};
 
 /** A distinct colour per room for charts, starting with the existing grey. */
 export const INDOOR_COLOURS = ['var(--c-inside)', '#8B5CF6', '#0EA5A4', '#D946EF'];
 
-export const indoorLabel = (source: IndoorSource): string =>
-    INDOOR_SOURCES.length > 1 ? `Inside · ${source.name}` : 'Inside';
+export const indoorLabel = (source: IndoorSource, sources: IndoorSource[]): string =>
+    sources.length > 1 && source.name !== 'Inside' ? `Inside · ${source.name}` : 'Inside';
