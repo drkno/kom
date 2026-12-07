@@ -114,9 +114,18 @@ fn decode(epc: u8, data: &[u8], reading: &mut Reading) {
         (EPC_HUMIDITY, [h]) if *h <= 100 => reading.humidity = Some(*h as f64),
         (EPC_ROOM_TEMP, [t]) => reading.room_temp_c = temperature(*t),
         (EPC_OUTDOOR_TEMP, [t]) => reading.outdoor_temp_c = temperature(*t),
-        (EPC_POWER_W, [a, b]) => reading.power_w = Some(u16::from_be_bytes([*a, *b]) as f64),
+        // 0xFFFE / 0xFFFF (and their 4-byte forms) mean underflow / overflow.
+        (EPC_POWER_W, [a, b]) => {
+            reading.power_w = match u16::from_be_bytes([*a, *b]) {
+                0xFFFE..=0xFFFF => None,
+                w => Some(w as f64),
+            }
+        }
         (EPC_ENERGY_WH, [a, b, c, d]) => {
-            reading.energy_kwh = Some(u32::from_be_bytes([*a, *b, *c, *d]) as f64 / 1000.0)
+            reading.energy_kwh = match u32::from_be_bytes([*a, *b, *c, *d]) {
+                0xFFFF_FFFE..=0xFFFF_FFFF => None,
+                wh => Some(wh as f64 / 1000.0),
+            }
         }
         _ => {}
     }
@@ -271,6 +280,19 @@ pub async fn run(config: EchonetConfig, client: Arc<Client>, writer: Writer) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overflow_codes_are_not_readings() {
+        let mut reading = Reading::default();
+        decode(EPC_POWER_W, &[0xFF, 0xFF], &mut reading);
+        decode(EPC_ENERGY_WH, &[0xFF, 0xFF, 0xFF, 0xFE], &mut reading);
+        assert_eq!(reading.power_w, None);
+        assert_eq!(reading.energy_kwh, None);
+        decode(EPC_POWER_W, &[0x01, 0x2C], &mut reading);
+        decode(EPC_ENERGY_WH, &[0x00, 0x00, 0x30, 0x39], &mut reading);
+        assert_eq!(reading.power_w, Some(300.0));
+        assert_eq!(reading.energy_kwh, Some(12.345));
+    }
 
     const AC: [u8; 3] = [0x01, 0x30, 0x01];
 
