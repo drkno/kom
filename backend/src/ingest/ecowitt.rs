@@ -18,12 +18,20 @@ use axum::{
     http::StatusCode,
     routing::any,
 };
-use std::net::SocketAddr;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Form fields that describe the upload rather than a reading.
 const METADATA: [&str; 5] = ["PASSKEY", "stationtype", "dateutc", "freq", "model"];
 const MAX_BODY_BYTES: usize = 64 * 1024;
+/// A gateway with every sensor sends well under 200 fields.
+const MAX_FIELDS: usize = 200;
+const MAX_KEY_LEN: usize = 64;
+/// Gateways upload at most every 16 s; anything faster is dropped.
+const MIN_UPLOAD_GAP: Duration = Duration::from_secs(5);
+const MAX_TRACKED_SENDERS: usize = 1024;
 
 const KPH_PER_MPH: f64 = 1.609344;
 const MM_PER_INCH: f64 = 25.4;
@@ -33,6 +41,34 @@ const KPA_PER_INHG: f64 = HPA_PER_INHG / 10.0;
 struct Listener {
     config: EcowittConfig,
     writer: Writer,
+    last_upload: Mutex<HashMap<IpAddr, Instant>>,
+}
+
+impl Listener {
+    /// False when `sender` uploaded less than `MIN_UPLOAD_GAP` ago.
+    fn admit(&self, sender: IpAddr) -> bool {
+        let now = Instant::now();
+        let mut seen = self.last_upload.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() >= MAX_TRACKED_SENDERS {
+            seen.retain(|_, at| now.duration_since(*at) < MIN_UPLOAD_GAP);
+        }
+        match seen.get(&sender) {
+            Some(at) if now.duration_since(*at) < MIN_UPLOAD_GAP => false,
+            _ => {
+                if seen.len() < MAX_TRACKED_SENDERS {
+                    seen.insert(sender, now);
+                }
+                true
+            }
+        }
+    }
+}
+
+/// Field names become Influx schema, so keep them plain and short.
+fn is_valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_KEY_LEN
+        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Converts one upload into a point. `None` when it holds no readings.
@@ -52,13 +88,19 @@ pub fn to_point(
         .tag("location", location)
         .tag("model", model)
         .tag("submitted_by", sender);
+    let mut count = 0;
     for (key, value) in form {
-        if METADATA.contains(&key.as_str()) {
+        if METADATA.contains(&key.as_str()) || !is_valid_key(key) {
             continue;
         }
-        let Ok(raw) = value.trim().parse::<f64>() else {
+        // Non-finite values are skipped here so they don't count towards the cap.
+        let Some(raw) = value.trim().parse::<f64>().ok().filter(|v| v.is_finite()) else {
             continue;
         };
+        if count == MAX_FIELDS {
+            break;
+        }
+        count += 1;
         let (name, converted) = convert(key, raw);
         point = point.float(&name, converted);
     }
@@ -115,6 +157,10 @@ async fn receive(
         tracing::warn!(%sender, "ecowitt upload from an address not in `allow`; ignored");
         return StatusCode::FORBIDDEN;
     }
+    if !listener.admit(sender) {
+        tracing::debug!(%sender, "ecowitt upload too soon after the last; ignored");
+        return StatusCode::TOO_MANY_REQUESTS;
+    }
     let Ok(form) = serde_urlencoded::from_bytes::<Vec<(String, String)>>(&body) else {
         tracing::warn!(%sender, "ecowitt upload is not a form; ignored");
         return StatusCode::BAD_REQUEST;
@@ -144,7 +190,11 @@ async fn receive(
 /// configured path doesn't matter: any path is accepted.
 pub async fn run(config: EcowittConfig, writer: Writer) -> std::io::Result<()> {
     let address = config.listen;
-    let listener = Arc::new(Listener { config, writer });
+    let listener = Arc::new(Listener {
+        config,
+        writer,
+        last_upload: Mutex::new(HashMap::new()),
+    });
     let app = Router::new()
         .fallback(any(receive))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
@@ -255,6 +305,24 @@ mod tests {
         assert!((field(&point, "last24hrain_piezo") - 25.4).abs() < 1e-9);
         assert_eq!(field(&point, "tf_batt1"), 1.5);
         assert_eq!(field(&point, "srain_piezo"), 1.0);
+    }
+
+    #[test]
+    fn drops_values_and_keys_influx_would_reject() {
+        let body = "tempf=NaN&humidity=inf&uv=-inf&=5&bad%5C=1&a%3Db=1&good=2&x%20y=3";
+        let form: Vec<(String, String)> = serde_urlencoded::from_str(body).unwrap();
+        let point = to_point(&form, "weather", "home", "1.2.3.4", 1).unwrap();
+        let names: Vec<&str> = point.fields().iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, vec!["good"]);
+    }
+
+    #[test]
+    fn caps_fields_per_upload() {
+        let form: Vec<(String, String)> = (0..1000)
+            .map(|i| (format!("f{i}"), "1".to_string()))
+            .collect();
+        let point = to_point(&form, "weather", "home", "1.2.3.4", 1).unwrap();
+        assert_eq!(point.fields().len(), MAX_FIELDS);
     }
 
     #[test]
