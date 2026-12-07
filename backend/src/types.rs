@@ -46,31 +46,34 @@ pub(crate) struct RoomToday {
     pub(crate) maxtemp: Option<f64>,
 }
 
+/// One value of one field: a reading, or a statistic (`stat`) of an hour's
+/// readings.
+#[derive(Debug, Deserialize, Clone)]
+pub(crate) struct FieldValueFlux {
+    #[serde(rename = "_time")]
+    pub(crate) time: DateTime<FixedOffset>,
+    #[serde(rename = "_field")]
+    pub(crate) field: String,
+    #[serde(default)]
+    pub(crate) stat: String,
+    #[serde(rename = "_value")]
+    pub(crate) value: f64,
+}
+
 /// Current conditions; a field with no reading in the window is None.
-#[derive(Debug, Deserialize, Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct CurrentFlux {
-    #[serde(default)]
     pub(crate) tempc: Option<f64>,
-    #[serde(default)]
     pub(crate) tempinc: Option<f64>,
-    #[serde(default)]
     pub(crate) humidity: Option<f64>,
-    #[serde(default)]
     pub(crate) humidityin: Option<f64>,
-    #[serde(default)]
     pub(crate) windspeedkph: Option<f64>,
-    #[serde(default)]
     pub(crate) windgustkph: Option<f64>,
-    #[serde(default)]
     pub(crate) winddir: Option<f64>,
-    #[serde(default)]
     pub(crate) rainratemm: Option<f64>,
-    #[serde(default)]
     pub(crate) uv: Option<f64>,
-    #[serde(default)]
     pub(crate) solarradiation: Option<f64>,
     /// When the latest reading was taken, in Unix seconds.
-    #[serde(default)]
     pub(crate) observed: Option<f64>,
 }
 

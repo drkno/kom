@@ -1,7 +1,10 @@
-use crate::types::{CurrentFlux, HourRecordFlux, MonthRecordFlux, RoomRecordFlux, RoomSeriesFlux};
+use crate::types::{
+    CurrentFlux, FieldValueFlux, HourRecordFlux, MonthRecordFlux, RoomRecordFlux, RoomSeriesFlux,
+};
 use crate::zone::Zone;
 use crate::{ApiError, ServerState};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// Which location's readings to read. Points written by `kom-ingest` carry a
@@ -255,72 +258,155 @@ pub(crate) fn is_valid_timezone(tz: &str) -> bool {
 
 /// How far back "current" conditions look. Ten minutes is the standard
 /// averaging period for reported wind (WMO, and what BOM publishes).
-pub(crate) const CURRENT_WINDOW_MINUTES: u32 = 10;
+pub(crate) const CURRENT_WINDOW_MINUTES: i64 = 10;
 
-/// Current conditions as of `end`: the latest reading of each field in the
-/// last day, except wind, which is the mean speed, strongest gust and
-/// vector-mean direction over the last [`CURRENT_WINDOW_MINUTES`]. Also
-/// `observed`, the time of the latest reading (Unix seconds). One row, or
-/// none if the station hasn't reported for a day.
-pub(crate) fn build_current_flux(bucket: &str, location: &LocationFilter, end: &str) -> String {
-    let loc = location.flux();
+/// Fields whose current value is their latest reading.
+const LATEST_FIELDS: [&str; 7] = [
+    "tempc",
+    "tempinc",
+    "humidity",
+    "humidityin",
+    "rainratemm",
+    "uv",
+    "solarradiation",
+];
+
+fn field_filter(fields: &[&str]) -> String {
+    fields
+        .iter()
+        .map(|f| format!("r._field == \"{f}\""))
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+/// The latest reading of each [`LATEST_FIELDS`] field in the day before
+/// `end`, per series. Reduced in storage.
+fn build_latest_flux(bucket: &str, location: &LocationFilter, end: DateTime<Utc>) -> String {
     format!(
-        r#"import "date"
-import "math"
-
-windowStart = date.sub(d: {CURRENT_WINDOW_MINUTES}m, from: time(v: "{end}"))
-
-readings = from(bucket: "{bucket}")
-|> range(start: date.sub(d: 1d, from: time(v: "{end}")), stop: time(v: "{end}"))
-|> filter(fn: (r) => r._measurement == "weather"){loc}
-|> filter(fn: (r) =>
-r._field == "tempc" or r._field == "tempinc" or r._field == "humidity" or r._field == "humidityin" or
-r._field == "windspeedkph" or r._field == "windgustkph" or r._field == "winddir" or r._field == "rainratemm" or
-r._field == "uv" or r._field == "solarradiation")
-|> group(columns: ["_measurement", "_field"])
-|> sort(columns: ["_time"])
-
-latest = readings
-|> filter(fn: (r) => r._field != "windspeedkph" and r._field != "windgustkph" and r._field != "winddir")
+        r#"from(bucket: "{bucket}")
+|> range(start: {}, stop: {})
+|> filter(fn: (r) => r._measurement == "weather"){}
+|> filter(fn: (r) => {})
 |> last()
-
-wind = readings |> filter(fn: (r) => r._time >= windowStart)
-
-speed = wind |> filter(fn: (r) => r._field == "windspeedkph") |> mean()
-
-gust = wind |> filter(fn: (r) => r._field == "windgustkph") |> max()
-
-observed = readings
-|> filter(fn: (r) => r._field == "tempc")
-|> last()
-|> map(fn: (r) => ({{r with _field: "observed", _value: float(v: uint(v: r._time)) / 1000000000.0}}))
-
-direction = wind
-|> filter(fn: (r) => r._field == "winddir")
-|> reduce(
-    identity: {{x: 0.0, y: 0.0}},
-    fn: (r, accumulator) => ({{
-        x: accumulator.x + math.cos(x: r._value * math.pi / 180.0),
-        y: accumulator.y + math.sin(x: r._value * math.pi / 180.0),
-    }}),
-)
-|> map(fn: (r) => ({{r with _value: math.mod(x: math.atan2(y: r.y, x: r.x) * 180.0 / math.pi + 360.0, y: 360.0)}}))
-
-union(tables: [latest, speed, gust, direction, observed])
-|> keep(columns: ["_measurement", "_field", "_value"])
-|> group()
-|> pivot(rowKey: ["_measurement"], columnKey: ["_field"], valueColumn: "_value")
-"#
+|> keep(columns: ["_time", "_field", "_value"])
+"#,
+        flux_time(end - TimeDelta::days(1)),
+        flux_time(end),
+        location.flux(),
+        field_filter(&LATEST_FIELDS),
     )
 }
 
-pub(crate) async fn query_current(
-    state: &Arc<ServerState>,
-    flux: &str,
-) -> Result<Vec<CurrentFlux>, ApiError> {
-    Ok(state.client.query(flux).await?)
+/// Every reading of `fields` from `start` to `end`.
+fn build_readings_flux(
+    bucket: &str,
+    location: &LocationFilter,
+    fields: &[&str],
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> String {
+    format!(
+        r#"from(bucket: "{bucket}")
+|> range(start: {}, stop: {})
+|> filter(fn: (r) => r._measurement == "weather"){}
+|> filter(fn: (r) => {})
+|> keep(columns: ["_time", "_field", "_value"])
+"#,
+        flux_time(start),
+        flux_time(end),
+        location.flux(),
+        field_filter(fields),
+    )
 }
 
+/// Running sums of unit vectors, for averaging directions: they wrap
+/// around, so a plain mean of 350° and 10° would give 180°.
+#[derive(Debug, Default, Clone, Copy)]
+struct Bearing {
+    east: f64,
+    north: f64,
+}
+
+impl Bearing {
+    fn add(&mut self, degrees: f64) {
+        let (east, north) = degrees.to_radians().sin_cos();
+        self.east += east;
+        self.north += north;
+    }
+
+    fn mean(&self) -> f64 {
+        self.east.atan2(self.north).to_degrees().rem_euclid(360.0)
+    }
+}
+
+/// Current conditions as of `end`: the latest reading of each field in the
+/// last day, except wind, which is the mean speed, strongest gust and
+/// vector-mean direction over the last [`CURRENT_WINDOW_MINUTES`]. A field
+/// with no reading is None.
+pub(crate) async fn query_current(
+    state: &Arc<ServerState>,
+    location: &LocationFilter,
+    end: DateTime<Utc>,
+) -> Result<CurrentFlux, ApiError> {
+    let latest = build_latest_flux(&state.bucket, location, end);
+    let wind = build_readings_flux(
+        &state.bucket,
+        location,
+        &["windspeedkph", "windgustkph", "winddir"],
+        end - TimeDelta::minutes(CURRENT_WINDOW_MINUTES),
+        end,
+    );
+    let (latest, wind): (Vec<FieldValueFlux>, Vec<FieldValueFlux>) =
+        tokio::try_join!(state.client.query(&latest), state.client.query(&wind))?;
+    Ok(current_from(latest, wind))
+}
+
+fn current_from(latest: Vec<FieldValueFlux>, wind: Vec<FieldValueFlux>) -> CurrentFlux {
+    // A field can have several series (its tags have changed over time).
+    let mut newest: HashMap<String, FieldValueFlux> = HashMap::new();
+    for row in latest {
+        if newest.get(&row.field).is_none_or(|n| row.time > n.time) {
+            newest.insert(row.field.clone(), row);
+        }
+    }
+    let value = |field: &str| newest.get(field).map(|r| r.value);
+
+    let (mut speed, mut speeds, mut gust, mut bearing, mut bearings) =
+        (0.0, 0u32, None::<f64>, Bearing::default(), 0u32);
+    for row in wind {
+        match row.field.as_str() {
+            "windspeedkph" => (speed, speeds) = (speed + row.value, speeds + 1),
+            "windgustkph" => gust = Some(gust.map_or(row.value, |g| g.max(row.value))),
+            "winddir" => (bearing.add(row.value), bearings += 1).1,
+            _ => {}
+        }
+    }
+    CurrentFlux {
+        tempc: value("tempc"),
+        tempinc: value("tempinc"),
+        humidity: value("humidity"),
+        humidityin: value("humidityin"),
+        windspeedkph: (speeds > 0).then(|| speed / f64::from(speeds)),
+        windgustkph: gust,
+        winddir: (bearings > 0).then(|| bearing.mean()),
+        rainratemm: value("rainratemm"),
+        uv: value("uv"),
+        solarradiation: value("solarradiation"),
+        observed: newest
+            .get("tempc")
+            .map(|r| r.time.timestamp_micros() as f64 / 1e6),
+    }
+}
+
+/// How far back an hourly query starts reading before its range, so that
+/// hours missing a reading at the start can take the last one before.
+const FILL_LOOKBACK: TimeDelta = TimeDelta::days(2);
+
+/// Each series' statistics for the site's local hours from `start` (less
+/// [`FILL_LOOKBACK`]) to `end`, reduced in storage: one row per series,
+/// field, statistic (`stat`) and hour, stamped with the hour's start.
+/// [`assemble_hours`] merges the series and puts the hours together; doing
+/// that in Flux made the query several times slower.
 pub(crate) fn build_range_flux(
     bucket: &str,
     location: &LocationFilter,
@@ -328,15 +414,10 @@ pub(crate) fn build_range_flux(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> String {
-    let loc = location.flux();
-    let zone = zone_preamble(tz);
-    // Start two days early so that hours with missing values at the start of
-    // the range can be filled from the last real reading, rather than 0.
-    let early = start - TimeDelta::days(2);
-    // `merge` combines one hour's values from different series.
-    let hourly = |fields: &[&str], func: &str, merge: &str| {
+    let early = start - FILL_LOOKBACK;
+    let hourly = |fields: &[&str], func: &str, stat: &str| {
         format!(
-            "{}\n|> aggregateWindow(every: 1h, fn: {merge}, createEmpty: false, location: tz)",
+            "{}\n    |> set(key: \"stat\", value: \"{stat}\")",
             in_storage(
                 bucket,
                 "weather",
@@ -349,14 +430,9 @@ pub(crate) fn build_range_flux(
                 "1h",
                 &["_measurement", "_field"],
             )
+            .replace('\n', "\n    ")
         )
     };
-    let gusts = hourly(&["windgustkph"], "max", "max");
-    let highs = hourly(&["tempc", "tempinc", "uv"], "max", "max");
-    let lows = hourly(&["tempc", "tempinc"], "min", "min");
-    // `rainmm` is the rain since the previous reading (see
-    // kom::ingest::rain), so an hour's rain is its sum.
-    let rain = hourly(&["rainmm"], "sum", "sum");
     let means = hourly(
         &[
             "tempc",
@@ -371,87 +447,146 @@ pub(crate) fn build_range_flux(
         "mean",
         "mean",
     );
-    let (early, start, end) = (flux_time(early), flux_time(start), flux_time(end));
+    // An hour's gust is its strongest one; averaging would hide the peaks.
+    let gusts = hourly(&["windgustkph"], "max", "max");
+    // Each hour's extremes, so daily highs, lows and peak UV are real
+    // readings rather than the highest hourly average.
+    let highs = hourly(&["tempc", "tempinc", "uv"], "max", "max");
+    let lows = hourly(&["tempc", "tempinc"], "min", "min");
+    // `rainmm` is the rain since the previous reading (see
+    // kom::ingest::rain), so an hour's rain is its sum.
+    let rain = hourly(&["rainmm"], "sum", "sum");
     format!(
-        r#"import "math"
-{zone}
-// An hour's gust is its strongest one; averaging would hide the peaks.
-gusts = {gusts}
-
-// Directions wrap around, so average them as unit vectors: a plain mean of
-// 350° and 10° would give 180°. That needs every reading. Stamped with the
-// hour's end like the others.
-directions = from(bucket: "{bucket}")
-|> range(start: {early}, stop: {end})
-|> filter(fn: (r) => r._measurement == "weather"){loc}
-|> filter(fn: (r) => r._field == "winddir")
-|> group(columns: ["_measurement", "_field"])
-|> window(every: 1h, createEmpty: false, location: tz)
-|> reduce(
-    identity: {{x: 0.0, y: 0.0}},
-    fn: (r, accumulator) => ({{
-        x: accumulator.x + math.cos(x: r._value * math.pi / 180.0),
-        y: accumulator.y + math.sin(x: r._value * math.pi / 180.0),
-    }}),
-)
-|> map(fn: (r) => ({{r with
-    _time: r._stop,
-    _value: math.mod(x: math.atan2(y: r.y, x: r.x) * 180.0 / math.pi + 360.0, y: 360.0),
-}}))
-|> drop(columns: ["x", "y"])
-
-// Each hour's extremes, so daily highs, lows and peak UV are real readings
-// rather than the highest hourly average.
-highs = {highs}
-|> map(fn: (r) => ({{r with _field: r._field + "max"}}))
-
-lows = {lows}
-|> map(fn: (r) => ({{r with _field: r._field + "min"}}))
-
-// Rain that fell in each hour.
-rain = {rain}
-
-means = {means}
-
-// The streams carry different _start/_stop (query range vs each hour), so
-// regroup without them or pivot would keep their hours on separate rows.
-union(tables: [means, gusts, directions, highs, lows, rain])
-|> group(columns: ["_measurement", "_field"])
-|> pivot(rowKey:["_time"], columnKey:["_field"], valueColumn:"_value")
-|> sort(columns:["_time"])
-|> fill(column: "tempc", usePrevious: true)
-|> fill(column: "tempc", value: 0.0)
-|> fill(column: "tempinc", usePrevious: true)
-|> fill(column: "tempinc", value: 0.0)
-|> fill(column: "humidity", usePrevious: true)
-|> fill(column: "humidity", value: 0.0)
-|> fill(column: "humidityin", usePrevious: true)
-|> fill(column: "humidityin", value: 0.0)
-|> fill(column: "windspeedkph", usePrevious: true)
-|> fill(column: "windspeedkph", value: 0.0)
-|> fill(column: "windgustkph", usePrevious: true)
-|> fill(column: "windgustkph", value: 0.0)
-|> fill(column: "winddir", usePrevious: true)
-|> fill(column: "winddir", value: 0.0)
-|> fill(column: "rainratemm", usePrevious: true)
-|> fill(column: "rainratemm", value: 0.0)
-|> fill(column: "rainmm", value: 0.0)
-|> fill(column: "uv", usePrevious: true)
-|> fill(column: "uv", value: 0.0)
-|> fill(column: "solarradiation", usePrevious: true)
-|> fill(column: "solarradiation", value: 0.0)
-|> filter(fn: (r) => r._time > {start})
-|> rename(columns: {{_measurement: "_field"}})
-|> set(key: "_value", value: "weather")
+        r#"union(tables: [
+    {means},
+    {gusts},
+    {highs},
+    {lows},
+    {rain},
+])
+|> keep(columns: ["_time", "_field", "stat", "_value"])
 "#
     )
 }
 
-pub(crate) async fn query_flux(
+/// Hourly records from `start` to `end` (see [`assemble_hours`]). Wind
+/// direction needs every reading, which is averaged here rather than in
+/// Flux: Flux handles each reading far more slowly.
+pub(crate) async fn query_hours(
     state: &Arc<ServerState>,
-    flux: &str,
+    location: &LocationFilter,
+    tz: &Zone,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
 ) -> Result<Vec<HourRecordFlux>, ApiError> {
-    Ok(state.client.query(flux).await?)
+    let stats = build_range_flux(&state.bucket, location, tz, start, end);
+    let directions = build_readings_flux(
+        &state.bucket,
+        location,
+        &["winddir"],
+        start - FILL_LOOKBACK,
+        end,
+    );
+    let (stats, directions): (Vec<FieldValueFlux>, Vec<FieldValueFlux>) =
+        tokio::try_join!(state.client.query(&stats), state.client.query(&directions))?;
+    Ok(assemble_hours(stats, directions, tz, start, end))
+}
+
+/// The start of the local hour (in `tz`) that `t` falls in.
+fn hour_start(tz: &Zone, t: DateTime<Utc>) -> i64 {
+    let offset = i64::from(tz.offset_seconds(t));
+    let local = t.timestamp() + offset;
+    local - local.rem_euclid(3600) - offset
+}
+
+/// Puts each hour's statistics (`stats`, stamped with the hour's start) and
+/// the vector mean of its wind `directions` together into records, stamped
+/// with the end of the hour (or `end`, for the unfinished one). Only hours
+/// ending after `start` are kept: earlier ones only seed the fills. Several
+/// series' values for one hour are combined. An hour missing a reading takes
+/// the last one before it (or 0, with none); rain and the hour's extremes are
+/// never carried over.
+pub(crate) fn assemble_hours(
+    stats: Vec<FieldValueFlux>,
+    directions: Vec<FieldValueFlux>,
+    tz: &Zone,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Vec<HourRecordFlux> {
+    /// One field's statistic for one hour, over every series.
+    struct Merged {
+        value: f64,
+        count: u32,
+    }
+    #[derive(Default)]
+    struct Hour {
+        stats: HashMap<(String, String), Merged>,
+        bearing: Option<Bearing>,
+    }
+    let mut hours: BTreeMap<i64, Hour> = BTreeMap::new();
+    for row in stats {
+        let hour = hours.entry(row.time.timestamp()).or_default();
+        let merged = hour
+            .stats
+            .entry((row.field, row.stat.clone()))
+            .or_insert(Merged {
+                value: row.value,
+                count: 0,
+            });
+        merged.value = match row.stat.as_str() {
+            _ if merged.count == 0 => row.value,
+            "max" => merged.value.max(row.value),
+            "min" => merged.value.min(row.value),
+            _ => merged.value + row.value,
+        };
+        merged.count += 1;
+    }
+    for row in directions {
+        let hour = hours.entry(hour_start(tz, row.time.to_utc())).or_default();
+        hour.bearing.get_or_insert_default().add(row.value);
+    }
+
+    let mut last: HashMap<&'static str, f64> = HashMap::new();
+    let mut records = Vec::new();
+    for (hour_start, hour) in hours {
+        let get = |field: &str, stat: &str| {
+            hour.stats
+                .get(&(field.to_string(), stat.to_string()))
+                .map(|m| match stat {
+                    "mean" => m.value / f64::from(m.count),
+                    _ => m.value,
+                })
+        };
+        let mut carried = |field: &'static str, value: Option<f64>| match value {
+            Some(v) => *last.entry(field).insert_entry(v).get(),
+            None => last.get(field).copied().unwrap_or(0.0),
+        };
+        let hour_end = DateTime::from_timestamp(hour_start + 3600, 0).expect("a valid time");
+        let time = hour_end.min(end);
+        let record = HourRecordFlux {
+            time: time.fixed_offset(),
+            tempc: carried("tempc", get("tempc", "mean")),
+            tempinc: carried("tempinc", get("tempinc", "mean")),
+            humidity: carried("humidity", get("humidity", "mean")),
+            humidityin: carried("humidityin", get("humidityin", "mean")),
+            windspeedkph: carried("windspeedkph", get("windspeedkph", "mean")),
+            windgustkph: carried("windgustkph", get("windgustkph", "max")),
+            winddir: carried("winddir", hour.bearing.map(|b| b.mean())),
+            rainratemm: carried("rainratemm", get("rainratemm", "mean")),
+            rainmm: get("rainmm", "sum").unwrap_or(0.0),
+            uv: carried("uv", get("uv", "mean")),
+            solarradiation: carried("solarradiation", get("solarradiation", "mean")),
+            tempcmax: get("tempc", "max"),
+            tempcmin: get("tempc", "min"),
+            tempincmax: get("tempinc", "max"),
+            tempincmin: get("tempinc", "min"),
+            uvmax: get("uv", "max"),
+        };
+        if time > start {
+            records.push(record);
+        }
+    }
+    records
 }
 
 pub(crate) fn build_monthly_flux(
@@ -602,4 +737,118 @@ pub(crate) async fn query_flux_month_records(
     flux: &str,
 ) -> Result<Vec<MonthRecordFlux>, ApiError> {
     Ok(state.client.query(flux).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(time: &str, field: &str, stat: &str, value: f64) -> FieldValueFlux {
+        FieldValueFlux {
+            time: DateTime::parse_from_rfc3339(time).unwrap(),
+            field: field.into(),
+            stat: stat.into(),
+            value,
+        }
+    }
+
+    fn utc(t: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(t).unwrap().to_utc()
+    }
+
+    #[test]
+    fn local_hours_follow_half_hour_zones() {
+        // Adelaide is +10:30 in December, so its hours start at :30 UTC.
+        let tz = Zone::get("Australia/Adelaide").unwrap();
+        let t = utc("2026-12-07T01:10:00Z");
+        assert_eq!(hour_start(&tz, t), utc("2026-12-07T00:30:00Z").timestamp());
+        let utc_zone = Zone::get("UTC").unwrap();
+        assert_eq!(
+            hour_start(&utc_zone, t),
+            utc("2026-12-07T01:00:00Z").timestamp()
+        );
+    }
+
+    #[test]
+    fn assembles_hours_carrying_readings_but_not_rain_or_extremes() {
+        let tz = Zone::get("UTC").unwrap();
+        let (start, end) = (utc("2026-12-07T01:00:00Z"), utc("2026-12-07T03:20:00Z"));
+        // Stamped with their hour's start.
+        let stats = vec![
+            // Ends at `start`, so only seeds the carried values.
+            row("2026-12-07T00:00:00Z", "tempc", "mean", 20.0),
+            row("2026-12-07T00:00:00Z", "tempc", "max", 21.0),
+            row("2026-12-07T00:00:00Z", "rainmm", "sum", 5.0),
+            row("2026-12-07T01:00:00Z", "humidity", "mean", 60.0),
+            // A second series in the same hour is merged.
+            row("2026-12-07T01:00:00Z", "humidity", "mean", 70.0),
+            row("2026-12-07T01:00:00Z", "windgustkph", "max", 30.0),
+            row("2026-12-07T01:00:00Z", "windgustkph", "max", 25.0),
+            row("2026-12-07T02:00:00Z", "tempc", "mean", 22.0),
+            row("2026-12-07T02:00:00Z", "rainmm", "sum", 0.4),
+            row("2026-12-07T02:00:00Z", "rainmm", "sum", 0.1),
+            row("2026-12-07T03:00:00Z", "rainmm", "sum", 0.2),
+        ];
+        // Raw readings, any time in the hour.
+        let directions = vec![
+            row("2026-12-07T00:30:00Z", "winddir", "", 90.0),
+            // Either side of north averages to north, not south.
+            row("2026-12-07T02:10:00Z", "winddir", "", 350.0),
+            row("2026-12-07T02:50:00Z", "winddir", "", 20.0),
+        ];
+        let hours = assemble_hours(stats, directions, &tz, start, end);
+        let times: Vec<String> = hours.iter().map(|h| h.time.to_rfc3339()).collect();
+        // Stamped with the hour's end; the unfinished hour with `end`.
+        assert_eq!(
+            times,
+            [
+                "2026-12-07T02:00:00+00:00",
+                "2026-12-07T03:00:00+00:00",
+                "2026-12-07T03:20:00+00:00"
+            ]
+        );
+        let (two, three, now) = (&hours[0], &hours[1], &hours[2]);
+        assert_eq!(two.tempc, 20.0, "carried");
+        assert_eq!(two.humidity, 65.0, "mean of both series");
+        assert_eq!(two.windgustkph, 30.0, "strongest of both series");
+        assert_eq!(two.rainmm, 0.0, "rain isn't carried");
+        assert_eq!(two.tempcmax, None, "extremes aren't carried");
+        assert!((two.winddir - 90.0).abs() < 1e-9, "carried");
+        assert_eq!(three.tempc, 22.0);
+        assert!((three.rainmm - 0.5).abs() < 1e-9, "both series' rain");
+        assert!((three.winddir - 5.0).abs() < 1e-9, "{}", three.winddir);
+        assert_eq!(three.solarradiation, 0.0, "nothing to carry");
+        assert_eq!(now.rainmm, 0.2);
+        assert_eq!(now.tempc, 22.0);
+    }
+
+    #[test]
+    fn current_conditions_take_the_newest_series_and_average_wind() {
+        let latest = vec![
+            row("2026-12-07T00:00:00Z", "tempc", "", 18.0),
+            row("2026-12-07T01:00:30Z", "tempc", "", 19.0),
+            row("2026-12-07T01:00:00Z", "humidity", "", 50.0),
+        ];
+        let wind = vec![
+            row("2026-12-07T00:55:00Z", "windspeedkph", "", 10.0),
+            row("2026-12-07T00:56:00Z", "windspeedkph", "", 20.0),
+            row("2026-12-07T00:55:00Z", "windgustkph", "", 30.0),
+            row("2026-12-07T00:56:00Z", "windgustkph", "", 25.0),
+            row("2026-12-07T00:55:00Z", "winddir", "", 340.0),
+            row("2026-12-07T00:56:00Z", "winddir", "", 10.0),
+        ];
+        let now = current_from(latest, wind);
+        assert_eq!(now.tempc, Some(19.0));
+        assert_eq!(now.humidity, Some(50.0));
+        assert_eq!(now.uv, None);
+        assert_eq!(now.windspeedkph, Some(15.0));
+        assert_eq!(now.windgustkph, Some(30.0));
+        assert!((now.winddir.unwrap() - 355.0).abs() < 1e-9);
+        assert_eq!(
+            now.observed,
+            Some(utc("2026-12-07T01:00:30Z").timestamp() as f64)
+        );
+        let calm = current_from(Vec::new(), Vec::new());
+        assert_eq!((calm.windspeedkph, calm.winddir), (None, None));
+    }
 }

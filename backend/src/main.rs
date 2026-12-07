@@ -29,9 +29,9 @@ use tower_http::timeout::TimeoutLayer;
 use tracing_subscriber::EnvFilter;
 
 use crate::flux::{
-    build_current_flux, build_monthly_flux, build_range_flux, build_room_list_flux,
-    build_rooms_hourly_flux, build_rooms_raw_flux, is_valid_timezone, query_current, query_flux,
-    query_flux_month_records, query_room_series, query_rooms,
+    build_monthly_flux, build_room_list_flux, build_rooms_hourly_flux, build_rooms_raw_flux,
+    is_valid_timezone, query_current, query_flux_month_records, query_hours, query_room_series,
+    query_rooms,
 };
 use crate::sites::{LocationConfig, Site};
 use crate::types::{
@@ -313,16 +313,15 @@ async fn past(
 ) -> Result<Json<Vec<HourRecordWithDerivedTypes>>, ApiError> {
     let (start, end) = parse_range(&params, MAX_PAST_RANGE)?;
     let site = state.site(params.location.as_deref())?;
+    let (start, end) = (utc(&start), utc(&end));
+    let rooms_flux =
+        build_rooms_hourly_flux(&state.bucket, &site.filter, &site.timezone, start, end);
     // Every hour ending after `start` (each row is stamped with its end).
-    let flux = build_range_flux(
-        &state.bucket,
-        &site.filter,
-        &site.timezone,
-        utc(&start),
-        utc(&end),
+    let (data, rooms) = tokio::join!(
+        query_hours(&state, &site.filter, &site.timezone, start, end),
+        room_rows(&state, &rooms_flux),
     );
-    let mut data = query_flux(&state, &flux).await?;
-    data.sort_by_key(|r| r.time);
+    let data = data?;
 
     let mut result: Vec<HourRecordWithDerivedTypes> = Vec::new();
     for datum in data {
@@ -337,14 +336,7 @@ async fn past(
         result.push(result_datum);
     }
 
-    let rooms_flux = build_rooms_hourly_flux(
-        &state.bucket,
-        &site.filter,
-        &site.timezone,
-        utc(&start),
-        utc(&end),
-    );
-    let mut rooms = hourly_rooms(room_rows(&state, &rooms_flux).await);
+    let mut rooms = hourly_rooms(rooms);
     for record in &mut result {
         if let Some(hour) = rooms.remove(&record.time) {
             record.rooms = hour;
@@ -363,17 +355,20 @@ async fn today(
     let now = site.timezone.local(Utc::now());
     let midnight = site.timezone.start_of_day(now.date_naive());
     let (start, end) = (midnight.to_rfc3339(), now.to_rfc3339());
-    let flux = build_range_flux(
-        &state.bucket,
-        &site.filter,
-        &site.timezone,
-        midnight.to_utc(),
-        now.to_utc(),
+    let rooms_flux = build_rooms_raw_flux(&state.bucket, &site.filter, &start, &end);
+    // Independent queries, so run them together.
+    let (hours, current, rooms) = tokio::join!(
+        query_hours(
+            &state,
+            &site.filter,
+            &site.timezone,
+            midnight.to_utc(),
+            now.to_utc()
+        ),
+        query_current(&state, &site.filter, now.to_utc()),
+        room_rows(&state, &rooms_flux),
     );
-    let mut data = query_flux(&state, &flux).await?;
-    data.sort_by_key(|r| r.time);
-    // Hours are stamped with their end, so keep the ones ending after midnight.
-    data.retain(|r| r.time > midnight);
+    let data = hours?;
 
     // Shortly after midnight there may be no readings for today yet.
     let Some(last) = data.last() else {
@@ -395,13 +390,8 @@ async fn today(
     result.totalrainmm = data.iter().map(|r| r.rainmm).sum();
 
     // Replace the hour-so-far averages with what is happening now.
-    let current_flux = build_current_flux(&state.bucket, &site.filter, &end);
-    match query_current(&state, &current_flux).await {
-        Ok(rows) => {
-            if let Some(now) = rows.into_iter().next() {
-                apply_current(&mut result, &now);
-            }
-        }
+    match current {
+        Ok(now) => apply_current(&mut result, &now),
         Err(e) => eprintln!("Current conditions query failed: {e}"),
     }
 
@@ -428,8 +418,7 @@ async fn today(
             .max(datum.tempincmax.unwrap_or(datum.tempinc));
         result.maxuv = result.maxuv.max(datum.uvmax.unwrap_or(datum.uv));
     }
-    let rooms_flux = build_rooms_raw_flux(&state.bucket, &site.filter, &start, &end);
-    result.rooms = today_rooms(room_rows(&state, &rooms_flux).await);
+    result.rooms = today_rooms(rooms);
 
     to_json(result)
 }
@@ -789,7 +778,7 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flux::{LocationFilter, offset_spans};
+    use crate::flux::{LocationFilter, build_range_flux, offset_spans};
     use crate::zone::Zone;
 
     fn range(start: &str, end: &str) -> RangeParams {
@@ -896,7 +885,10 @@ mod tests {
         ] {
             // The global option makes InfluxDB skip in-storage aggregation.
             assert!(!flux.contains("option location"));
-            assert!(flux.contains("timezone.location(name: \"Australia/Adelaide\")"));
+            // Anything windowed by Flux itself uses the site's zone.
+            if flux.contains("location: tz") {
+                assert!(flux.contains("timezone.location(name: \"Australia/Adelaide\")"));
+            }
             // Every read is aggregated in storage with a fixed offset,
             // apart from wind direction, which needs each reading.
             let reads = flux.matches("from(bucket:").count();
