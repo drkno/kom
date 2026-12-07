@@ -1,4 +1,5 @@
 import { Temporal } from 'temporal-polyfill';
+import { zone } from './weather.tsx';
 
 export const dewPoint = (tempC?: number, relativeHumidity?: number) => {
     if (tempC == null || relativeHumidity == null) {
@@ -28,7 +29,7 @@ const TRANSITION_WINDOW_MINUTES = 45;
 export const getTimeOfDayPeriod = (sunrise?: string, sunset?: string): TimeOfDayPeriod => {
     const now = Temporal.Now.instant();
     if (!sunrise || !sunset) {
-        const hour = now.toZonedDateTimeISO(Temporal.Now.timeZoneId()).hour;
+        const hour = now.toZonedDateTimeISO(zone).hour;
         return isNight(hour) ? 'night' : 'day';
     }
 

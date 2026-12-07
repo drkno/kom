@@ -2,12 +2,12 @@ import React from 'react';
 import type { TodayData } from '../api';
 import { WeatherGlyph, WindArrow, RainDrop } from '../common/Icons.tsx';
 import { dewPoint } from '../util';
-import { conditionFor, fmt, uvLevel, windName, type Scene } from '../util/weather.tsx';
+import { conditionFor, fmt, uvLevel, windName, zone, type Scene } from '../util/weather.tsx';
 import { useSite } from '../api/site.tsx';
 
 const dateLine = (iso: string) => {
     try {
-        return new Intl.DateTimeFormat('en-AU', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
+        return new Intl.DateTimeFormat('en-AU', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: zone })
             .format(new Date(iso));
     } catch {
         return '';

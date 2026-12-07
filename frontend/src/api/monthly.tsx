@@ -1,3 +1,4 @@
+import { apiUrl } from './site.tsx';
 import { Temporal } from 'temporal-polyfill';
 import type { LoadingOrValue, MonthRecord } from './types.tsx';
 import useApi from './useApi.tsx';
@@ -71,10 +72,11 @@ const mockValuesForTesting: MonthRecord[] = [
 ];
 
 const loadMonthlyDataForRange = async (start: Temporal.ZonedDateTime, end: Temporal.ZonedDateTime): Promise<MonthRecord[]> => {
-    const url = new URL('/api/monthly', window.location.origin);
-    url.searchParams.set('start', start.toString({ timeZoneName: 'never' }));
-    url.searchParams.set('end', end.toString({ timeZoneName: 'never' }));
-    const res = await fetch(url.toString());
+    const url = apiUrl('/api/monthly', {
+        start: start.toString({ timeZoneName: 'never' }),
+        end: end.toString({ timeZoneName: 'never' }),
+    });
+    const res = await fetch(url);
     if (!res.ok) {
         throw new Error(`Monthly data request failed: ${res.status}`);
     }

@@ -46,6 +46,34 @@ pub(crate) struct RoomToday {
     pub(crate) maxtemp: Option<f64>,
 }
 
+/// Current conditions; a field with no reading in the window is None.
+#[derive(Debug, Deserialize, Clone, Default)]
+pub(crate) struct CurrentFlux {
+    #[serde(default)]
+    pub(crate) tempc: Option<f64>,
+    #[serde(default)]
+    pub(crate) tempinc: Option<f64>,
+    #[serde(default)]
+    pub(crate) humidity: Option<f64>,
+    #[serde(default)]
+    pub(crate) humidityin: Option<f64>,
+    #[serde(default)]
+    pub(crate) windspeedkph: Option<f64>,
+    #[serde(default)]
+    pub(crate) windgustkph: Option<f64>,
+    #[serde(default)]
+    pub(crate) winddir: Option<f64>,
+    #[serde(default)]
+    pub(crate) rainratemm: Option<f64>,
+    #[serde(default)]
+    pub(crate) uv: Option<f64>,
+    #[serde(default)]
+    pub(crate) solarradiation: Option<f64>,
+    /// When the latest reading was taken, in Unix seconds.
+    #[serde(default)]
+    pub(crate) observed: Option<f64>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub(crate) struct HourRecordFlux {
     #[serde(alias = "_time")]
@@ -58,9 +86,21 @@ pub(crate) struct HourRecordFlux {
     pub(crate) windgustkph: f64,
     pub(crate) winddir: f64,
     pub(crate) rainratemm: f64,
-    pub(crate) totalrainmm: f64,
+    /// Rain that fell in the hour.
+    pub(crate) rainmm: f64,
     pub(crate) uv: f64,
     pub(crate) solarradiation: f64,
+    // The hour's extremes; absent from rows that only exist to seed fills.
+    #[serde(default)]
+    pub(crate) tempcmax: Option<f64>,
+    #[serde(default)]
+    pub(crate) tempcmin: Option<f64>,
+    #[serde(default)]
+    pub(crate) tempincmax: Option<f64>,
+    #[serde(default)]
+    pub(crate) tempincmin: Option<f64>,
+    #[serde(default)]
+    pub(crate) uvmax: Option<f64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -79,6 +119,14 @@ pub(crate) struct HourRecordWithDerivedTypes {
     pub(crate) solarradiation: f64,
     pub(crate) feelslike: f64,
     pub(crate) feelslikein: f64,
+    /// Highest and lowest outdoor temperature reading in the hour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tempcmax: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tempcmin: Option<f64>,
+    /// Highest UV index reading in the hour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) uvmax: Option<f64>,
     /// Extra indoor rooms by name; empty when there are none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) rooms: BTreeMap<String, RoomReading>,
@@ -160,9 +208,14 @@ impl Default for HourRecordFlux {
             windgustkph: 0_f64,
             winddir: 0_f64,
             rainratemm: 0_f64,
-            totalrainmm: 0_f64,
+            rainmm: 0_f64,
             uv: 0_f64,
             solarradiation: f64::MIN,
+            tempcmax: None,
+            tempcmin: None,
+            tempincmax: None,
+            tempincmin: None,
+            uvmax: None,
         }
     }
 }
@@ -186,6 +239,9 @@ impl Default for HourRecordWithDerivedTypes {
             solarradiation: f64::MIN,
             feelslike: f64::MIN,
             feelslikein: f64::MIN,
+            tempcmax: None,
+            tempcmin: None,
+            uvmax: None,
             rooms: BTreeMap::new(),
         }
     }
@@ -203,9 +259,12 @@ impl From<HourRecordFlux> for HourRecordWithDerivedTypes {
         new_record.windgustkph = flux_record.windgustkph;
         new_record.winddir = flux_record.winddir;
         new_record.rainratemm = flux_record.rainratemm;
-        new_record.totalrainmm = flux_record.totalrainmm;
+        new_record.totalrainmm = flux_record.rainmm;
         new_record.uv = flux_record.uv;
         new_record.solarradiation = flux_record.solarradiation;
+        new_record.tempcmax = flux_record.tempcmax;
+        new_record.tempcmin = flux_record.tempcmin;
+        new_record.uvmax = flux_record.uvmax;
         new_record
     }
 }

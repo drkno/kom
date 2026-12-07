@@ -32,7 +32,9 @@ KOM is two programs in one image:
     appears in the UI as an extra indoor room.
 
 Every source is tagged with a `location`, so one bucket can hold several sites.
-`kom` shows one location, set with `LOCATION`.
+`kom` shows them from a TOML file of locations (see
+[`kom.example.toml`](kom.example.toml)), each with its own name, coordinates,
+time zone and radar; with more than one, the header gets a location picker.
 
 **docker-compose.yml**:
 
@@ -80,26 +82,17 @@ services:
             - 80:5000
         depends_on:
             - influxdb
+        volumes:
+            - ./kom.toml:/app/kom.toml:ro
         environment:
+            - KOM_CONFIG=/app/kom.toml
             - INFLUX_URL=http://influxdb:8086
             - INFLUX_BUCKET=${INFLUXDB_BUCKET}
             # Read-only token for the weather bucket; KOM never writes
             - INFLUX_TOKEN=${INFLUXDB_READ_TOKEN}
             - INFLUX_ORG=${INFLUXDB_ORG}
+            # Default time zone for locations that don't set one
             - TZ=${TZ}
-            - LAT=${LAT}
-            - LONG=${LONG}
-            # The `location` from kom-ingest.toml to show
-            - LOCATION=${LOCATION}
-            # Also show readings stored before kom-ingest (they have no location)
-            - LOCATION_INCLUDE_UNTAGGED=true
-            - SITE_NAME=${SITE_NAME}
-            # Optional: name for the console's own indoor sensor (default "Inside")
-            - INDOOR_NAME=${INDOOR_NAME}
-            # Optional: a BOM radar loop, e.g. IDR713 and "Sydney (Terrey Hills) 128 km".
-            # Leave RADAR_ID unset to hide the Radar tab.
-            - RADAR_ID=${RADAR_ID}
-            - RADAR_NAME=${RADAR_NAME}
         restart: unless-stopped
 ```
 
@@ -108,12 +101,13 @@ services:
 | Variable | Required | Meaning |
 |---|---|---|
 | `INFLUX_URL`, `INFLUX_ORG`, `INFLUX_BUCKET`, `INFLUX_TOKEN` | yes | Where the readings are |
-| `LAT`, `LONG` | yes | Station position, for sunrise and sunset |
-| `LOCATION` | no | Location to show. Unset shows every point in the bucket |
-| `LOCATION_INCLUDE_UNTAGGED` | no | `true` to also show points with no location tag |
-| `SITE_NAME` | no | Place name in the header and page title |
-| `INDOOR_NAME` | no | Name of the console's indoor sensor when there are several rooms |
-| `RADAR_ID`, `RADAR_NAME` | no | BOM radar product and its description |
+| `KOM_CONFIG` | yes* | Locations file (see [`kom.example.toml`](kom.example.toml)) |
+| `TZ` | no | Time zone for locations that don't set their own |
+
+\* Instead of `KOM_CONFIG`, a single location can still be described with
+environment variables: `LAT`, `LONG` (required), `LOCATION` (unset shows every
+point in the bucket), `LOCATION_INCLUDE_UNTAGGED`, `SITE_NAME`, `INDOOR_NAME`,
+`RADAR_ID` and `RADAR_NAME`.
 
 Run `kom-ingest --dry-run` to print what it would write instead of writing it.
 
@@ -122,8 +116,8 @@ Run `kom-ingest --dry-run` to print what it would write instead of writing it.
 `kom-ingest` writes the same measurement, field names and tags (`model`,
 `submitted_by`) as the `bentasker12/ecowitt_listener` container, plus a
 `location` tag. To switch, stop the listener, start `kom-ingest` on the port
-the gateway already uploads to, and set `LOCATION_INCLUDE_UNTAGGED=true` so
-older readings stay visible.
+the gateway already uploads to, and set `include_untagged = true` on the
+location (or `LOCATION_INCLUDE_UNTAGGED=true`) so older readings stay visible.
 
 The published listener image gets several units wrong, which `kom-ingest`
 doesn't, so correct its old data before switching (multiply each field

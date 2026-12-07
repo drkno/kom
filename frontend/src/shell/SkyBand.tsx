@@ -5,7 +5,7 @@ import { ThemeIcon, WeatherGlyph } from '../common/Icons.tsx';
 import { conditionFor, fmt, type Scene } from '../util/weather.tsx';
 import type { TodayData } from '../api';
 import { useIndoorSources } from '../api/indoor.tsx';
-import { useSite } from '../api/site.tsx';
+import { chooseLocation, useSite } from '../api/site.tsx';
 
 const STARS = Array.from({ length: 14 }, (_, i) => ({
     left: `${(i * 37 + 11) % 97}%`,
@@ -45,6 +45,16 @@ const TopBar: React.FC = () => {
     return (
         <header className="topbar">
             <NavLink to="/" className="brand">KOM<small>Knox of Meteorology</small></NavLink>
+            {site.locations.length > 1 && (
+                <select
+                    className="location-picker"
+                    aria-label="Location"
+                    value={site.id}
+                    onChange={event => chooseLocation(event.target.value)}
+                >
+                    {site.locations.map(location => <option key={location.id} value={location.id}>{location.name}</option>)}
+                </select>
+            )}
             <nav className="nav" aria-label="Sections">
                 {tabs.map(tab => <NavLink key={tab.to} to={tab.to} end={tab.to === '/'}>{tab.label}</NavLink>)}
             </nav>

@@ -1,6 +1,7 @@
 mod flux;
 
 mod radar;
+mod sites;
 mod types;
 
 use axum::{
@@ -10,14 +11,14 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
-use chrono::{DateTime, FixedOffset, Local, NaiveTime, TimeDelta};
+use chrono::{DateTime, FixedOffset, NaiveTime, TimeDelta, TimeZone, Utc};
 use clap::Parser;
 use dotenvy::dotenv;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use sunrise::{Coordinates, SolarDay, SolarEvent};
+use sunrise::{SolarDay, SolarEvent};
 use thiserror::Error;
 use tokio::signal;
 use tower::limit::GlobalConcurrencyLimitLayer;
@@ -27,26 +28,33 @@ use tower_http::timeout::TimeoutLayer;
 use tracing_subscriber::EnvFilter;
 
 use crate::flux::{
-    LocationFilter, build_monthly_flux, build_range_flux, build_room_list_flux,
-    build_rooms_hourly_flux, build_rooms_raw_flux, query_flux, query_flux_month_records,
-    query_room_series, query_rooms,
+    build_current_flux, build_monthly_flux, build_range_flux, build_room_list_flux,
+    build_rooms_hourly_flux, build_rooms_raw_flux, is_valid_timezone, query_current, query_flux,
+    query_flux_month_records, query_room_series, query_rooms,
 };
-use crate::radar::RadarCache;
+use crate::sites::{LocationConfig, Site};
 use crate::types::{
-    HourRecordWithDerivedTypes, RoomReading, RoomRecordFlux, RoomToday, TodayDataWithDerivedTypes,
+    CurrentFlux, HourRecordWithDerivedTypes, RoomReading, RoomRecordFlux, RoomToday,
+    TodayDataWithDerivedTypes,
 };
 use kom::influx::{self, InfluxClient};
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Config {
-    /// Latitude
-    #[arg(long, env = "LAT")]
-    lat: f64,
+    /// Locations to show, as a TOML file of `[[locations]]` (see
+    /// kom.example.toml). Without it, LOCATION/LAT/LONG/SITE_NAME/RADAR_ID
+    /// and friends describe a single location.
+    #[arg(long, env = "KOM_CONFIG")]
+    config: Option<std::path::PathBuf>,
 
-    /// Longitude
-    #[arg(long, env = "LONG")]
-    long: f64,
+    /// Latitude (single-location setup)
+    #[arg(long, env = "LAT", allow_negative_numbers = true)]
+    lat: Option<f64>,
+
+    /// Longitude (single-location setup)
+    #[arg(long, env = "LONG", allow_negative_numbers = true)]
+    long: Option<f64>,
 
     /// InfluxDB URL
     #[arg(long, env = "INFLUX_URL")]
@@ -81,7 +89,7 @@ struct Config {
     #[arg(long, env = "LOCATION_INCLUDE_UNTAGGED", action = clap::ArgAction::Set, default_value_t = false)]
     location_include_untagged: bool,
 
-    /// Place name shown in the header, e.g. "Crows Nest, Sydney"
+    /// Place name shown in the header, e.g. "Melbourne"
     #[arg(long, env = "SITE_NAME", default_value = "")]
     site_name: String,
 
@@ -89,11 +97,11 @@ struct Config {
     #[arg(long, env = "INDOOR_NAME", default_value = "Inside")]
     indoor_name: String,
 
-    /// BOM radar product id, e.g. IDR713. Unset hides the Radar tab.
+    /// BOM radar product id, e.g. IDR023. Unset hides the Radar tab.
     #[arg(long, env = "RADAR_ID")]
     radar_id: Option<String>,
 
-    /// Radar description shown beside the loop, e.g. "Sydney (Terrey Hills) 128 km"
+    /// Radar description shown beside the loop, e.g. "Melbourne (Laverton) 128 km"
     #[arg(long, env = "RADAR_NAME", default_value = "")]
     radar_name: String,
 }
@@ -131,13 +139,42 @@ type MonthlyCache = Mutex<HashMap<(String, String), (Instant, serde_json::Value)
 struct ServerState {
     client: InfluxClient,
     bucket: String,
-    location: LocationFilter,
-    coordinates: Coordinates,
-    site_name: String,
-    indoor_name: String,
-    radar: Option<(Arc<RadarCache>, String)>,
+    /// Every location shown, the default first.
+    sites: Vec<SiteState>,
+}
+
+/// A location and the results cached for it.
+struct SiteState {
+    site: Site,
     monthly_cache: MonthlyCache,
     room_list: Mutex<Option<(Instant, Vec<RoomInfo>)>>,
+}
+
+impl std::ops::Deref for SiteState {
+    type Target = Site;
+    fn deref(&self) -> &Site {
+        &self.site
+    }
+}
+
+impl ServerState {
+    /// The requested location, or the default one when none is given.
+    fn site(&self, id: Option<&str>) -> Result<&SiteState, ApiError> {
+        match id.filter(|id| !id.is_empty()) {
+            None => Ok(&self.sites[0]),
+            Some(id) => self
+                .sites
+                .iter()
+                .find(|s| s.id == id)
+                .ok_or(ApiError::BadRequest("Unknown location")),
+        }
+    }
+}
+
+/// `?location=` on every API call; absent means the default location.
+#[derive(Deserialize)]
+struct LocationParams {
+    location: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -149,10 +186,22 @@ struct RoomInfo {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SiteInfo {
+    /// The location these settings are for.
+    id: String,
     name: String,
+    /// IANA zone to show its times and days in.
+    timezone: String,
     indoor_name: String,
     rooms: Vec<RoomInfo>,
     radar: Option<RadarInfo>,
+    /// Every location, for the picker.
+    locations: Vec<LocationInfo>,
+}
+
+#[derive(Serialize)]
+struct LocationInfo {
+    id: String,
+    name: String,
 }
 
 #[derive(Serialize)]
@@ -227,6 +276,8 @@ fn feels_like_temperature(tempc: f64, humidity: f64, windspeedkph: f64) -> f64 {
 struct RangeParams {
     start: String,
     end: String,
+    #[serde(default)]
+    location: Option<String>,
 }
 
 /// Validates a requested range and returns it re-serialised in canonical
@@ -248,33 +299,33 @@ fn parse_range(params: &RangeParams, max_range: TimeDelta) -> Result<(String, St
     Ok((start.to_rfc3339(), end.to_rfc3339()))
 }
 
+/// A time [`parse_range`] has already validated, in UTC.
+fn utc(rfc3339: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(rfc3339)
+        .expect("parse_range returns RFC 3339")
+        .to_utc()
+}
+
 async fn past(
     State(state): State<Arc<ServerState>>,
     Query(params): Query<RangeParams>,
 ) -> Result<Json<Vec<HourRecordWithDerivedTypes>>, ApiError> {
     let (start, end) = parse_range(&params, MAX_PAST_RANGE)?;
-    // The first row only seeds the rainfall delta and is dropped below, so
-    // query one extra hour to return every hour in the requested range.
-    let seed_start = (DateTime::parse_from_rfc3339(&start).expect("parse_range returns RFC 3339")
-        - TimeDelta::hours(1))
-    .to_rfc3339();
-
-    let flux = build_range_flux(&state.bucket, &state.location, &seed_start, &end);
+    let site = state.site(params.location.as_deref())?;
+    // Every hour ending after `start` (each row is stamped with its end).
+    let flux = build_range_flux(
+        &state.bucket,
+        &site.filter,
+        site.timezone,
+        utc(&start),
+        utc(&end),
+    );
     let mut data = query_flux(&state, &flux).await?;
     data.sort_by_key(|r| r.time);
 
-    let Some(first) = data.first() else {
-        return Ok(Json(Vec::new()));
-    };
-    let mut last_total_rain = first.totalrainmm.max(0_f64);
     let mut result: Vec<HourRecordWithDerivedTypes> = Vec::new();
     for datum in data {
-        let next_total_rain = datum.totalrainmm.max(0_f64);
-        let delta = (next_total_rain - last_total_rain).max(0_f64);
-        last_total_rain = next_total_rain;
-
         let mut result_datum = HourRecordWithDerivedTypes::from(datum);
-        result_datum.totalrainmm = delta;
         result_datum.feelslike = feels_like_temperature(
             result_datum.tempc,
             result_datum.humidity,
@@ -284,10 +335,14 @@ async fn past(
             feels_like_temperature(result_datum.tempinc, result_datum.humidityin, 0_f64);
         result.push(result_datum);
     }
-    // The first row only seeds the rain delta.
-    result.remove(0);
 
-    let rooms_flux = build_rooms_hourly_flux(&state.bucket, &state.location, &start, &end);
+    let rooms_flux = build_rooms_hourly_flux(
+        &state.bucket,
+        &site.filter,
+        site.timezone,
+        utc(&start),
+        utc(&end),
+    );
     let mut rooms = hourly_rooms(room_rows(&state, &rooms_flux).await);
     for record in &mut result {
         if let Some(hour) = rooms.remove(&record.time) {
@@ -298,18 +353,34 @@ async fn past(
     Ok(Json(result))
 }
 
-async fn today(State(state): State<Arc<ServerState>>) -> Result<Json<serde_json::Value>, ApiError> {
-    let end = Local::now();
-    let start = end
-        .with_time(NaiveTime::from_hms_opt(0, 0, 0).unwrap())
-        .unwrap();
-    let (start, end) = (start.to_rfc3339(), end.to_rfc3339());
-    let flux = build_range_flux(&state.bucket, &state.location, &start, &end);
+async fn today(
+    State(state): State<Arc<ServerState>>,
+    Query(params): Query<LocationParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let site = state.site(params.location.as_deref())?;
+    // "Today" is the location's own day, whatever zone the server is in.
+    let now = Utc::now().with_timezone(&site.timezone);
+    let midnight = site
+        .timezone
+        .from_local_datetime(&now.date_naive().and_time(NaiveTime::MIN))
+        .earliest()
+        .unwrap_or(now)
+        .fixed_offset();
+    let (start, end) = (midnight.to_rfc3339(), now.to_rfc3339());
+    let flux = build_range_flux(
+        &state.bucket,
+        &site.filter,
+        site.timezone,
+        midnight.to_utc(),
+        now.to_utc(),
+    );
     let mut data = query_flux(&state, &flux).await?;
     data.sort_by_key(|r| r.time);
+    // Hours are stamped with their end, so keep the ones ending after midnight.
+    data.retain(|r| r.time > midnight);
 
     // Shortly after midnight there may be no readings for today yet.
-    let (Some(first), Some(last)) = (data.first(), data.last()) else {
+    let Some(last) = data.last() else {
         return Err(ApiError::NoData);
     };
     let mut result = TodayDataWithDerivedTypes::default();
@@ -321,34 +392,79 @@ async fn today(State(state): State<Arc<ServerState>>) -> Result<Json<serde_json:
     result.humidityin = last.humidityin;
     result.windspeedkph = last.windspeedkph;
     result.windgustkph = last.windgustkph;
-    result.winddir = last.winddir.clone();
+    result.winddir = last.winddir;
     result.rainratemm = last.rainratemm;
-    result.totalrainmm = last.totalrainmm - first.totalrainmm;
     result.uv = last.uv;
-    let solar_day = SolarDay::new(state.coordinates, Local::now().date_naive());
+    result.solarradiation = last.solarradiation;
+    result.totalrainmm = data.iter().map(|r| r.rainmm).sum();
+
+    // Replace the hour-so-far averages with what is happening now.
+    let current_flux = build_current_flux(&state.bucket, &site.filter, &end);
+    match query_current(&state, &current_flux).await {
+        Ok(rows) => {
+            if let Some(now) = rows.into_iter().next() {
+                apply_current(&mut result, &now);
+            }
+        }
+        Err(e) => eprintln!("Current conditions query failed: {e}"),
+    }
+
+    let solar_day = SolarDay::new(site.coordinates, now.date_naive());
     // No sunrise/sunset exists during polar day or night.
     result.sunrise = solar_day
         .event_time(SolarEvent::Sunrise)
-        .map(|t| t.with_timezone(&Local).to_rfc3339())
+        .map(|t| t.with_timezone(&site.timezone).to_rfc3339())
         .unwrap_or_default();
     result.sunset = solar_day
         .event_time(SolarEvent::Sunset)
-        .map(|t| t.with_timezone(&Local).to_rfc3339())
+        .map(|t| t.with_timezone(&site.timezone).to_rfc3339())
         .unwrap_or_default();
-    result.solarradiation = last.solarradiation;
     result.feelslike = feels_like_temperature(result.tempc, result.humidity, result.windspeedkph);
     result.feelslikein = feels_like_temperature(result.tempinc, result.humidityin, 0_f64);
-    for datum in data {
-        result.mintemp = result.mintemp.min(datum.tempc);
-        result.maxtemp = result.maxtemp.max(datum.tempc);
-        result.mintempin = result.mintempin.min(datum.tempinc);
-        result.maxtempin = result.maxtempin.max(datum.tempinc);
-        result.maxuv = result.maxuv.max(datum.uv);
+    for datum in &data {
+        result.mintemp = result.mintemp.min(datum.tempcmin.unwrap_or(datum.tempc));
+        result.maxtemp = result.maxtemp.max(datum.tempcmax.unwrap_or(datum.tempc));
+        result.mintempin = result
+            .mintempin
+            .min(datum.tempincmin.unwrap_or(datum.tempinc));
+        result.maxtempin = result
+            .maxtempin
+            .max(datum.tempincmax.unwrap_or(datum.tempinc));
+        result.maxuv = result.maxuv.max(datum.uvmax.unwrap_or(datum.uv));
     }
-    let rooms_flux = build_rooms_raw_flux(&state.bucket, &state.location, &start, &end);
+    let rooms_flux = build_rooms_raw_flux(&state.bucket, &site.filter, &start, &end);
     result.rooms = today_rooms(room_rows(&state, &rooms_flux).await);
 
     to_json(result)
+}
+
+/// Overwrites the current-condition fields that have a recent reading.
+fn apply_current(result: &mut TodayDataWithDerivedTypes, now: &CurrentFlux) {
+    let pairs = [
+        (&mut result.tempc, now.tempc),
+        (&mut result.tempinc, now.tempinc),
+        (&mut result.humidity, now.humidity),
+        (&mut result.humidityin, now.humidityin),
+        (&mut result.windspeedkph, now.windspeedkph),
+        (&mut result.windgustkph, now.windgustkph),
+        (&mut result.winddir, now.winddir),
+        (&mut result.rainratemm, now.rainratemm),
+        (&mut result.uv, now.uv),
+        (&mut result.solarradiation, now.solarradiation),
+    ];
+    for (field, value) in pairs {
+        if let Some(value) = value {
+            *field = value;
+        }
+    }
+    // The hourly rows are stamped with the end of their window, which for
+    // the current hour is "now" even if the station has stopped reporting.
+    if let Some(time) = now
+        .observed
+        .and_then(|secs| DateTime::from_timestamp_millis((secs * 1000.0).round() as i64))
+    {
+        result.time = time.fixed_offset();
+    }
 }
 
 async fn monthly(
@@ -356,20 +472,27 @@ async fn monthly(
     Query(params): Query<RangeParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (start, end) = parse_range(&params, MAX_MONTHLY_RANGE)?;
+    let site = state.site(params.location.as_deref())?;
     let key = (start, end);
 
-    if let Some((fetched_at, cached)) = state.monthly_cache.lock().unwrap().get(&key)
+    if let Some((fetched_at, cached)) = site.monthly_cache.lock().unwrap().get(&key)
         && fetched_at.elapsed() < MONTHLY_CACHE_TTL
     {
         return Ok(Json(cached.clone()));
     }
 
-    let flux = build_monthly_flux(&state.bucket, &state.location, &key.0, &key.1);
+    let flux = build_monthly_flux(
+        &state.bucket,
+        &site.filter,
+        site.timezone,
+        utc(&key.0),
+        utc(&key.1),
+    );
     let mut data = query_flux_month_records(&state, &flux).await?;
     data.sort_by_key(|r| r.time);
     let Json(value) = to_json(data)?;
 
-    let mut cache = state.monthly_cache.lock().unwrap();
+    let mut cache = site.monthly_cache.lock().unwrap();
     cache.retain(|_, (fetched_at, _)| fetched_at.elapsed() < MONTHLY_CACHE_TTL);
     if cache.len() >= MONTHLY_CACHE_MAX_ENTRIES
         && let Some(oldest) = cache
@@ -432,13 +555,13 @@ fn today_rooms(rows: Vec<RoomRecordFlux>) -> BTreeMap<String, RoomToday> {
     rooms
 }
 
-async fn room_list(state: &Arc<ServerState>) -> Vec<RoomInfo> {
-    if let Some((fetched_at, rooms)) = state.room_list.lock().unwrap().as_ref()
+async fn room_list(state: &Arc<ServerState>, site: &SiteState) -> Vec<RoomInfo> {
+    if let Some((fetched_at, rooms)) = site.room_list.lock().unwrap().as_ref()
         && fetched_at.elapsed() < ROOM_LIST_TTL
     {
         return rooms.clone();
     }
-    let flux = build_room_list_flux(&state.bucket, &state.location, ROOM_LIST_DAYS);
+    let flux = build_room_list_flux(&state.bucket, &site.filter, ROOM_LIST_DAYS);
     let series = match query_room_series(state, &flux).await {
         Ok(series) => series,
         Err(e) => {
@@ -455,24 +578,46 @@ async fn room_list(state: &Arc<ServerState>) -> Vec<RoomInfo> {
         room.humidity |= s.field == "humidity";
     }
     let rooms: Vec<RoomInfo> = rooms.into_values().collect();
-    *state.room_list.lock().unwrap() = Some((Instant::now(), rooms.clone()));
+    *site.room_list.lock().unwrap() = Some((Instant::now(), rooms.clone()));
     rooms
 }
 
-async fn site(State(state): State<Arc<ServerState>>) -> Json<SiteInfo> {
-    Json(SiteInfo {
-        name: state.site_name.clone(),
-        indoor_name: state.indoor_name.clone(),
-        rooms: room_list(&state).await,
-        radar: state
+async fn site(
+    State(state): State<Arc<ServerState>>,
+    Query(params): Query<LocationParams>,
+) -> Result<Json<SiteInfo>, ApiError> {
+    let site = state.site(params.location.as_deref())?;
+    Ok(Json(SiteInfo {
+        id: site.id.clone(),
+        name: site.name.clone(),
+        timezone: site.timezone.name().to_string(),
+        indoor_name: site.indoor_name.clone(),
+        rooms: room_list(&state, site).await,
+        radar: site
             .radar
             .as_ref()
             .map(|(_, name)| RadarInfo { name: name.clone() }),
-    })
+        locations: state
+            .sites
+            .iter()
+            .map(|s| LocationInfo {
+                id: s.id.clone(),
+                name: if s.name.is_empty() {
+                    s.id.clone()
+                } else {
+                    s.name.clone()
+                },
+            })
+            .collect(),
+    }))
 }
 
-async fn radar(State(state): State<Arc<ServerState>>) -> Result<Json<serde_json::Value>, ApiError> {
-    let Some((radar, _)) = &state.radar else {
+async fn radar(
+    State(state): State<Arc<ServerState>>,
+    Query(params): Query<LocationParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let site = state.site(params.location.as_deref())?;
+    let Some((radar, _)) = &site.radar else {
         return Err(ApiError::NotConfigured);
     };
     let manifest = radar.manifest().await.map_err(ApiError::Upstream)?;
@@ -482,11 +627,13 @@ async fn radar(State(state): State<Arc<ServerState>>) -> Result<Json<serde_json:
 
 async fn radar_image(
     State(state): State<Arc<ServerState>>,
+    Query(params): Query<LocationParams>,
     axum::extract::Path(name): axum::extract::Path<String>,
 ) -> impl IntoResponse {
     let image = state
-        .radar
-        .as_ref()
+        .site(params.location.as_deref())
+        .ok()
+        .and_then(|site| site.radar.as_ref())
         .and_then(|(radar, _)| radar.image(&name));
     match image {
         Some(bytes) => (
@@ -523,6 +670,39 @@ async fn shutdown_signal() {
     }
 }
 
+/// The zone the site's days are counted in: `TZ` (as Docker images set it),
+/// else the system's zone, else UTC.
+fn site_timezone() -> String {
+    let from_env = std::env::var("TZ")
+        .ok()
+        .map(|tz| tz.trim_start_matches(':').to_string());
+    from_env
+        .into_iter()
+        .chain(iana_time_zone::get_timezone().ok())
+        .find(|tz| is_valid_timezone(tz))
+        .unwrap_or_else(|| "UTC".to_string())
+}
+
+/// The single location described by the older environment variables.
+fn env_location(config: &Config) -> Result<Vec<LocationConfig>, String> {
+    let (Some(lat), Some(long)) = (config.lat, config.long) else {
+        return Err("set KOM_CONFIG, or LAT and LONG for a single location".into());
+    };
+    // Compose passes unset variables as empty strings; treat those as unset.
+    let present = |value: &Option<String>| value.clone().filter(|v| !v.is_empty());
+    Ok(vec![LocationConfig {
+        id: present(&config.location).unwrap_or_default(),
+        name: config.site_name.clone(),
+        lat,
+        long,
+        timezone: None,
+        indoor_name: Some(config.indoor_name.clone()),
+        radar_id: present(&config.radar_id),
+        radar_name: Some(config.radar_name.clone()),
+        include_untagged: config.location_include_untagged,
+    }])
+}
+
 #[tokio::main]
 async fn main() {
     // Real environment variables take precedence over a .env file.
@@ -533,8 +713,6 @@ async fn main() {
 
     let config = Config::parse();
 
-    let coordinates = Coordinates::new(config.lat, config.long).unwrap();
-
     let binding_address = format!("{}:{}", config.host_name, config.port_number);
 
     println!(
@@ -543,36 +721,38 @@ async fn main() {
     );
     let client = InfluxClient::new(&config.influx_url, &config.influx_org, &config.influx_token)
         .expect("Failed to create InfluxDB client");
-    // Compose passes unset variables as empty strings; treat those as unset.
-    let location = match config.location.filter(|id| !id.is_empty()) {
-        Some(id) if !kom::ingest::config::is_valid_location(&id) => {
-            eprintln!("LOCATION may only contain letters, digits, '-', '_' and '.'");
-            std::process::exit(2);
-        }
-        Some(id) => LocationFilter::Only {
-            id,
-            include_untagged: config.location_include_untagged,
-        },
-        None => LocationFilter::All,
+    let default_timezone = site_timezone();
+    let locations = match &config.config {
+        Some(path) => std::fs::read_to_string(path)
+            .map_err(|e| format!("can't read {}: {e}", path.display()))
+            .and_then(|text| sites::parse_config(&text)),
+        None => env_location(&config),
     };
-    let radar_source = match config.radar_id.filter(|id| !id.is_empty()) {
-        Some(id) if !radar::is_valid_radar_id(&id) => {
-            eprintln!("RADAR_ID must be a BOM radar id such as IDR713");
+    let sites = locations
+        .and_then(|locations| sites::build_sites(locations, &default_timezone))
+        .unwrap_or_else(|e| {
+            eprintln!("Bad location settings: {e}");
             std::process::exit(2);
-        }
-        Some(id) => Some((Arc::new(RadarCache::new(id)), config.radar_name)),
-        None => None,
-    };
+        });
+    for site in &sites {
+        println!(
+            "Location {:?} ({}), days counted in {}",
+            site.id,
+            site.name,
+            site.timezone.name()
+        );
+    }
     let state = Arc::new(ServerState {
         client,
         bucket: config.influx_bucket,
-        location,
-        coordinates,
-        site_name: config.site_name,
-        indoor_name: config.indoor_name,
-        radar: radar_source,
-        monthly_cache: Mutex::new(HashMap::new()),
-        room_list: Mutex::new(None),
+        sites: sites
+            .into_iter()
+            .map(|site| SiteState {
+                site,
+                monthly_cache: Mutex::new(HashMap::new()),
+                room_list: Mutex::new(None),
+            })
+            .collect(),
     });
 
     println!("Starting server on {}", binding_address);
@@ -613,11 +793,13 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flux::{LocationFilter, offset_spans};
 
     fn range(start: &str, end: &str) -> RangeParams {
         RangeParams {
             start: start.to_string(),
             end: end.to_string(),
+            location: None,
         }
     }
 
@@ -695,11 +877,100 @@ mod tests {
         let flux = build_monthly_flux(
             "weather",
             &only,
-            "2026-01-01T00:00:00Z",
-            "2026-02-01T00:00:00Z",
+            chrono_tz::Australia::Melbourne,
+            utc("2026-01-01T00:00:00Z"),
+            utc("2026-02-01T00:00:00Z"),
         );
-        // Every query in the monthly script: five aggregates plus rainfall.
+        // Every read in the monthly script: daily highs and lows, hourly
+        // means, and the rain counter's first, last and highest each day.
         assert_eq!(flux.matches("r.location == \"home\"").count(), 6);
+    }
+
+    #[test]
+    fn queries_window_in_the_site_zone_without_disabling_pushdown() {
+        let all = LocationFilter::All;
+        // Adelaide: +10:30 in summer, +9:30 from 5 April 2026.
+        let zone = chrono_tz::Australia::Adelaide;
+        let (start, end) = (utc("2026-03-01T00:00:00Z"), utc("2026-05-01T00:00:00Z"));
+        for flux in [
+            build_monthly_flux("weather", &all, zone, start, end),
+            build_range_flux("weather", &all, zone, start, end),
+            build_rooms_hourly_flux("weather", &all, zone, start, end),
+        ] {
+            // The global option makes InfluxDB skip in-storage aggregation.
+            assert!(!flux.contains("option location"));
+            assert!(flux.contains("timezone.location(name: \"Australia/Adelaide\")"));
+            // Every read is aggregated in storage with a fixed offset,
+            // apart from wind direction, which needs each reading.
+            let reads = flux.matches("from(bucket:").count();
+            let stored = flux.matches(", offset: ").count();
+            let raw = flux.matches("r._field == \"winddir\")\n").count();
+            assert_eq!(reads, stored + raw, "{flux}");
+            // Hours start on the half hour in UTC; days at 13:30 (+10:30)
+            // until 5 April, then 14:30 (+9:30).
+            if flux.contains("every: 1h, offset:") {
+                assert!(flux.contains("every: 1h, offset: 1800s"), "{flux}");
+            }
+            if flux.contains("every: 1d, offset:") {
+                assert!(flux.contains("every: 1d, offset: 48600s"), "{flux}");
+                assert!(flux.contains("every: 1d, offset: 52200s"), "{flux}");
+            }
+            // Everything after the storage step follows the zone.
+            for line in flux
+                .lines()
+                .filter(|l| l.contains("aggregateWindow(") || l.contains("|> window("))
+            {
+                assert!(
+                    line.contains("offset:") || line.contains("location: tz"),
+                    "{line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn offset_spans_split_at_daylight_saving_changes() {
+        let sydney = chrono_tz::Australia::Sydney;
+        // Clocks went forward at 2am on 4 October 2026 (16:00 UTC the day before).
+        let spans = offset_spans(
+            sydney,
+            utc("2026-10-01T00:00:00Z"),
+            utc("2026-10-10T00:00:00Z"),
+        );
+        assert_eq!(
+            spans,
+            vec![
+                (
+                    utc("2026-10-01T00:00:00Z"),
+                    utc("2026-10-03T16:00:00Z"),
+                    36000
+                ),
+                (
+                    utc("2026-10-03T16:00:00Z"),
+                    utc("2026-10-10T00:00:00Z"),
+                    39600
+                ),
+            ]
+        );
+        // Two years: two changes a year.
+        let spans = offset_spans(
+            sydney,
+            utc("2025-01-01T00:00:00Z"),
+            utc("2027-01-01T00:00:00Z"),
+        );
+        assert_eq!(spans.len(), 5);
+        assert!(
+            spans
+                .windows(2)
+                .all(|w| w[0].1 == w[1].0 && w[0].2 != w[1].2)
+        );
+        // No changes at all.
+        let brisbane = offset_spans(
+            chrono_tz::Australia::Brisbane,
+            utc("2025-01-01T00:00:00Z"),
+            utc("2027-01-01T00:00:00Z"),
+        );
+        assert_eq!(brisbane.len(), 1);
     }
 
     #[test]

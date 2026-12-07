@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Temporal } from 'temporal-polyfill';
 import Loading from '../common/Loading.tsx';
 import type { TodayData } from '../api';
-import { clock, fmt } from '../util/weather.tsx';
+import { clock, fmt, zone } from '../util/weather.tsx';
+import { apiUrl } from '../api/site.tsx';
 
 interface RadarManifest {
     background: string;
@@ -16,9 +17,9 @@ const INTENSITY = ['#F5F5FF', '#B4B4FF', '#7878FF', '#1414FF', '#00D8C3', '#0096
 const REFRESH_INTERVAL_MS = 3 * 60 * 1000;
 const PLAYBACK_INTERVAL_MS = 600;
 
-const imageUrl = (name: string): string => `/api/radar/image/${encodeURIComponent(name)}`;
+const imageUrl = (name: string): string => apiUrl(`/api/radar/image/${encodeURIComponent(name)}`);
 
-/** IDR713.T.202609182304.png carries a UTC timestamp. */
+/** IDR023.T.202609182304.png carries a UTC timestamp. */
 const frameInstant = (name: string): Temporal.Instant | null => {
     const match = name.match(/\.T\.(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})\.png$/);
     if (!match) return null;
@@ -31,7 +32,7 @@ const frameInstant = (name: string): Temporal.Instant | null => {
 
 const frameLabel = (name: string): string => {
     const instant = frameInstant(name);
-    return instant ? clock(instant.toZonedDateTimeISO(Temporal.Now.timeZoneId())) : name;
+    return instant ? clock(instant.toZonedDateTimeISO(zone)) : name;
 };
 
 const PlayIcon: React.FC<{ playing: boolean }> = ({ playing }) => (
@@ -50,7 +51,7 @@ const RadarTab: React.FC<{ today?: TodayData; radarName: string }> = ({ today, r
         let cancelled = false;
         const load = async () => {
             try {
-                const res = await fetch('/api/radar');
+                const res = await fetch(apiUrl('/api/radar'));
                 if (!res.ok) throw new Error('Radar unavailable');
                 const data: RadarManifest = await res.json();
                 if (!cancelled) {
@@ -94,7 +95,7 @@ const RadarTab: React.FC<{ today?: TodayData; radarName: string }> = ({ today, r
                 <section className="radar__main" aria-labelledby="radar-title">
                     <div className="section-head" style={{ marginBottom: 14, alignItems: 'baseline' }}>
                         <h1 id="radar-title" className="page-title">Rain radar</h1>
-                        <span className="muted" style={{ fontSize: 14 }}>128 km · Terrey Hills</span>
+                        {radarName && <span className="muted" style={{ fontSize: 14 }}>{radarName}</span>}
                     </div>
                     {error ? <p className="alert" role="alert">{error}</p> : !manifest ? <Loading label="Loading radar" /> : (
                         <>
