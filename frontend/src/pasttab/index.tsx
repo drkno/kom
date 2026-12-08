@@ -8,7 +8,7 @@ import HourlyTable from '../common/HourlyTable.tsx';
 import Segmented from '../common/Segmented.tsx';
 import Loading from '../common/Loading.tsx';
 import { DayIcon } from '../common/Icons.tsx';
-import { fmt, shortDate, toZoned, windName, zone } from '../util/weather.tsx';
+import { fmt, monthName, shortDate, toZoned, windName, zone } from '../util/weather.tsx';
 
 // Must match MAX_PAST_RANGE in backend/src/main.rs.
 const MAX_DAYS = 92;
@@ -36,18 +36,29 @@ const fromInput = (value: string): Temporal.Instant | null => {
     }
 };
 
-const rangeLabel = ({ start, end }: Range) => {
+/** How dates in a range are labelled: a weekday is enough within a week,
+ * and once it spans years, every date needs its year. */
+const dateStyle = ({ start, end }: Range) => {
     const s = start.toZonedDateTimeISO(zone);
     const e = end.toZonedDateTimeISO(zone);
-    const time = (z: Temporal.ZonedDateTime) => `${String(z.hour).padStart(2, '0')}:${String(z.minute).padStart(2, '0')}`;
-    return `${shortDate(s)}, ${time(s)} – ${shortDate(e)}, ${time(e)} · hourly`;
+    const years = s.year !== e.year;
+    const date = (z: Temporal.ZonedDateTime) => years ? `${z.day} ${monthName(z.month)} ${z.year}` : shortDate(z);
+    const day = (z: Temporal.ZonedDateTime) => years || s.until(e).total('days') > 7 ? date(z) : shortDate(z).split(' ')[0];
+    return { s, e, date, day };
 };
 
-const at = (record?: HourRecord) => {
+const hhmm = (z: Temporal.ZonedDateTime) => `${String(z.hour).padStart(2, '0')}:${String(z.minute).padStart(2, '0')}`;
+
+const rangeLabel = (range: Range) => {
+    const { s, e, date } = dateStyle(range);
+    return `${date(s)}, ${hhmm(s)} – ${date(e)}, ${hhmm(e)} · hourly`;
+};
+
+const at = (range: Range, record?: HourRecord) => {
     if (!record) return '';
     // Label the hour by its start: the row is stamped with its end.
     const z = toZoned(record.time).subtract({ hours: 1 });
-    return `${shortDate(z).split(' ')[0]} ${String(z.hour).padStart(2, '0')}:00`;
+    return `${dateStyle(range).day(z)} ${String(z.hour).padStart(2, '0')}:00`;
 };
 
 const extreme = (records: HourRecord[], pick: (r: HourRecord) => number | undefined, dir: 1 | -1) => {
@@ -143,15 +154,16 @@ const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
         ? `From ${shortDate(picked)}`
         : COMPARE_OPTIONS.find(o => o.value === compareWith)?.label ?? '';
 
+    const { date, day } = dateStyle(range);
     const labels = Array.from({ length: slots }, (_, i) => {
         const t = slotTime(start, i);
-        return `${shortDate(t)}, ${String(t.hour).padStart(2, '0')}:00`;
+        return `${date(t)}, ${String(t.hour).padStart(2, '0')}:00`;
     });
     const dayStarts = labels.map((_, i) => i).filter(i => i === 0 || slotTime(start, i).hour === 0);
     const every = Math.ceil(dayStarts.length / 8);
     const ticks = dayStarts.filter((_, n) => n % every === 0).map(index => {
         const t = slotTime(start, index);
-        return { index, label: index === 0 && t.hour !== 0 ? `${shortDate(t).split(' ')[0]} ${String(t.hour).padStart(2, '0')}:00` : shortDate(t) };
+        return { index, label: index === 0 && t.hour !== 0 ? `${day(t)} ${String(t.hour).padStart(2, '0')}:00` : date(t) };
     });
 
     const days = byDay(records);
@@ -166,12 +178,12 @@ const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
     const rainTotal = records.reduce((sum, r) => sum + (r.totalrainmm ?? 0), 0);
     const rainyDays = days.filter(d => d.rain >= 0.2).length;
     const summary = [
-        { label: 'Low', value: low ? `${fmt(lowOf(low))}°` : '--', note: at(low) },
-        { label: 'High', value: high ? `${fmt(highOf(high))}°` : '--', note: at(high) },
+        { label: 'Low', value: low ? `${fmt(lowOf(low))}°` : '--', note: at(range, low) },
+        { label: 'High', value: high ? `${fmt(highOf(high))}°` : '--', note: at(range, high) },
         { label: 'Rain', value: `${fmt(rainTotal)} mm`, note: `${rainyDays} rainy day${rainyDays === 1 ? '' : 's'}` },
-        { label: 'Strongest gust', value: gust ? `${fmt(gust.windgustkph, 0)} kph` : '--', note: gust ? `${at(gust)} · ${windName(gust.winddir)}` : '' },
+        { label: 'Strongest gust', value: gust ? `${fmt(gust.windgustkph, 0)} kph` : '--', note: gust ? `${at(range, gust)} · ${windName(gust.winddir)}` : '' },
         { label: 'Humidity', value: humid.length ? `${fmt(humid.reduce((s, r) => s + (r.humidity as number), 0) / humid.length, 0)}%` : '--', note: 'average' },
-        { label: 'UV peak', value: uvPeak ? fmt(uvOf(uvPeak), 0) : '--', note: at(uvPeak) },
+        { label: 'UV peak', value: uvPeak ? fmt(uvOf(uvPeak), 0) : '--', note: at(range, uvPeak) },
     ];
 
     return (

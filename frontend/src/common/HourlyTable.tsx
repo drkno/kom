@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { HourRecord } from '../api';
 import { indoorLabel, useIndoorSources, type IndoorSource } from '../api/indoor.tsx';
 import { dewPoint } from '../util';
-import { fmt, toZoned, uvLevel, weekday, windName } from '../util/weather.tsx';
+import { fmt, monthName, toZoned, uvLevel, weekday, windName } from '../util/weather.tsx';
 import { WindArrow } from './Icons.tsx';
 import Segmented from './Segmented.tsx';
 
@@ -59,6 +59,16 @@ const HourlyTable: React.FC<{ records: HourRecord[]; highlightLast?: boolean; ti
     const sources = useIndoorSources();
     const allRows = useMemo(() => rowsFor(sources), [sources]);
     const rows = allRows.filter(row => filter === 'All' || row.group === filter);
+    // Within a month the day of the month is enough; beyond it, name the
+    // month, and the year too once the records span more than one.
+    const first = records.length ? toZoned(records[0].time) : undefined;
+    const last = records.length ? toZoned(records[records.length - 1].time) : undefined;
+    const dayLabel = (time: Temporal.ZonedDateTime) => {
+        if (!first || !last || (first.year === last.year && first.month === last.month)) return `${weekday(time)} ${time.day}`;
+        return first.year === last.year
+            ? `${weekday(time)} ${time.day} ${monthName(time.month)}`
+            : `${time.day} ${monthName(time.month)} ${time.year}`;
+    };
     const columns = records.map((record, index) => {
         const time = toZoned(record.time);
         const isDayStart = index === 0 || time.hour === 0;
@@ -112,7 +122,7 @@ const HourlyTable: React.FC<{ records: HourRecord[]; highlightLast?: boolean; ti
                                     >
                                         {isNow ? 'Now' : (
                                             <>
-                                                {isDayStart && <div className="day-label">{weekday(time)} {time.day}</div>}
+                                                {isDayStart && <div className="day-label">{dayLabel(time)}</div>}
                                                 {String(time.hour).padStart(2, '0')}:00
                                             </>
                                         )}
