@@ -110,6 +110,13 @@ struct Config {
 /// Longest range `/api/past` will query (hourly rows): years, so all of a
 /// station's history can be shown. Only a guard against absurd requests.
 const MAX_PAST_RANGE: TimeDelta = TimeDelta::days(11 * 366);
+/// Longest range `/api/past` will query in windows shorter than an hour.
+/// The frontend uses them for up to 7 days, and asks from one window early;
+/// this only bounds the rows returned.
+const MAX_FINE_PAST_RANGE: TimeDelta = TimeDelta::days(8);
+/// Shortest window `/api/past` will average over, in minutes. Gateways
+/// upload about once a minute, so shorter windows are mostly noise.
+const MIN_PAST_STEP_MINUTES: u32 = 5;
 /// Longest range `/api/monthly` will query (monthly aggregates).
 const MAX_MONTHLY_RANGE: TimeDelta = TimeDelta::days(11 * 366);
 /// How long a `/api/monthly` result is reused before re-querying Influx.
@@ -280,6 +287,18 @@ struct RangeParams {
     end: String,
     #[serde(default)]
     location: Option<String>,
+    /// Window length in minutes; an hour when absent.
+    #[serde(default)]
+    step: Option<u32>,
+}
+
+/// The window length asked for, in minutes: a whole number of them that
+/// divides an hour, from [`MIN_PAST_STEP_MINUTES`] to 60.
+fn parse_step(params: &RangeParams) -> Result<u32, ApiError> {
+    match params.step.unwrap_or(60) {
+        m if (MIN_PAST_STEP_MINUTES..=60).contains(&m) && 60 % m == 0 => Ok(m),
+        _ => Err(ApiError::BadRequest("Invalid step")),
+    }
 }
 
 /// Validates a requested range and returns it re-serialised in canonical
@@ -312,14 +331,26 @@ async fn past(
     State(state): State<Arc<ServerState>>,
     Query(params): Query<RangeParams>,
 ) -> Result<Json<Vec<HourRecordWithDerivedTypes>>, ApiError> {
-    let (start, end) = parse_range(&params, MAX_PAST_RANGE)?;
+    let step = parse_step(&params)?;
+    let max_range = if step < 60 {
+        MAX_FINE_PAST_RANGE
+    } else {
+        MAX_PAST_RANGE
+    };
+    let (start, end) = parse_range(&params, max_range)?;
     let site = state.site(params.location.as_deref())?;
     let (start, end) = (utc(&start), utc(&end));
-    let rooms_flux =
-        build_rooms_hourly_flux(&state.bucket, &site.filter, &site.timezone, start, end);
-    // Every hour ending after `start` (each row is stamped with its end).
+    let rooms_flux = build_rooms_hourly_flux(
+        &state.bucket,
+        &site.filter,
+        &site.timezone,
+        start,
+        end,
+        step,
+    );
+    // Every window ending after `start` (each row is stamped with its end).
     let (data, rooms) = tokio::join!(
-        query_hours(&state, &site.filter, &site.timezone, start, end),
+        query_hours(&state, &site.filter, &site.timezone, start, end, step),
         room_rows(&state, &rooms_flux),
     );
     let data = data?;
@@ -364,7 +395,8 @@ async fn today(
             &site.filter,
             &site.timezone,
             midnight.to_utc(),
-            now.to_utc()
+            now.to_utc(),
+            60,
         ),
         query_current(&state, &site.filter, now.to_utc()),
         room_rows(&state, &rooms_flux),
@@ -810,7 +842,42 @@ mod tests {
             start: start.to_string(),
             end: end.to_string(),
             location: None,
+            step: None,
         }
+    }
+
+    #[test]
+    fn parse_step_accepts_divisors_of_an_hour() {
+        let with = |step| RangeParams {
+            step,
+            ..range("2026-12-04T00:00:00Z", "2026-12-05T00:00:00Z")
+        };
+        assert_eq!(parse_step(&with(None)).unwrap(), 60);
+        assert_eq!(parse_step(&with(Some(10))).unwrap(), 10);
+        assert_eq!(parse_step(&with(Some(15))).unwrap(), 15);
+        for bad in [0, 1, 7, 45, 90, 120] {
+            assert!(parse_step(&with(Some(bad))).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn ten_minute_windows_follow_the_site_zone() {
+        let all = LocationFilter::All;
+        // Chatham Islands: +13:45 in summer, so local 10-minute windows
+        // start 5 minutes into UTC-aligned ones.
+        let zone = Zone::get("Pacific/Chatham").unwrap();
+        let (start, end) = (utc("2026-12-07T00:00:00Z"), utc("2026-12-08T00:00:00Z"));
+        let flux = build_range_flux("weather", &all, &zone, start, end, 10);
+        assert!(flux.contains("every: 10m, offset: 300s"), "{flux}");
+        assert!(!flux.contains("every: 1h"), "{flux}");
+        let rooms = build_rooms_hourly_flux("weather", &all, &zone, start, end, 10);
+        assert!(rooms.contains("every: 10m, offset: 300s"), "{rooms}");
+        assert!(
+            rooms.contains(
+                "aggregateWindow(every: 10m, fn: mean, createEmpty: false, location: tz)"
+            ),
+            "{rooms}"
+        );
     }
 
     fn room_row(
@@ -977,8 +1044,8 @@ mod tests {
         let (start, end) = (utc("2026-03-01T00:00:00Z"), utc("2026-05-01T00:00:00Z"));
         for flux in [
             build_monthly_flux("weather", &all, &zone, start, end),
-            build_range_flux("weather", &all, &zone, start, end),
-            build_rooms_hourly_flux("weather", &all, &zone, start, end),
+            build_range_flux("weather", &all, &zone, start, end, 60),
+            build_rooms_hourly_flux("weather", &all, &zone, start, end, 60),
         ] {
             // The global option makes InfluxDB skip in-storage aggregation.
             assert!(!flux.contains("option location"));

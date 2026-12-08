@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Temporal } from 'temporal-polyfill';
 import { loadPastDataForRange, useOptionalPast, type TodayData } from '../api';
-import { floorHour, nightBands, slotTime } from '../api/series.tsx';
+import { floorHour, floorMinutes, nightBands, slotTime } from '../api/series.tsx';
 import ConditionCards from './ConditionCards.tsx';
 import MetricLanes from '../common/MetricLanes.tsx';
 import HourlyTable from '../common/HourlyTable.tsx';
@@ -10,7 +10,13 @@ import Loading from '../common/Loading.tsx';
 import CompareControl from '../common/CompareControl.tsx';
 import { fmt, shortDate, zone } from '../util/weather.tsx';
 
-const SLOTS = 25;
+/** Minutes each point on the chart covers. The table stays hourly. */
+const STEP = 10;
+/** A day of windows, the last being the unfinished one up to now. */
+const SLOTS = (24 * 60) / STEP + 1;
+/** Clock-hour ticks this close to "Now" (in slots) would overlap it. */
+const TICK_CLEARANCE = 120 / STEP;
+const hhmm = (t: Temporal.ZonedDateTime) => `${String(t.hour).padStart(2, '0')}:${String(t.minute).padStart(2, '0')}`;
 const COMPARE_OPTIONS = [
     { value: 'none', label: 'None' },
     { value: 'yesterday', label: 'Yesterday' },
@@ -35,27 +41,35 @@ const TodayTab: React.FC<{ today: TodayData; now: Temporal.Instant }> = ({ today
     const [compareWith, setCompareWith] = useState<CompareWith>('none');
     const [picked, setPicked] = useState(() => Temporal.Now.plainDateISO(zone).subtract({ days: 2 }));
 
-    // The last 24 hours, the final slot being the unfinished hour up to `now`;
-    // moves forward as the page refreshes.
-    const span = { start: floorHour(now).subtract({ hours: SLOTS - 2 }), end: now };
+    // The last 24 hours in STEP-minute windows, the final slot being the
+    // unfinished one up to `now`; moves forward as the page refreshes.
+    const span = { start: floorMinutes(now, STEP).subtract({ hours: 24 }), end: now };
     const todayDate = now.toZonedDateTimeISO(zone).toPlainDate();
-    const past = loadPastDataForRange(span.start, span.end, 'last24');
+    const past = loadPastDataForRange(span.start, span.end, 'last24', STEP);
+    // The table reads hours, so it has its own query, made only when shown.
+    const hourly = useOptionalPast(
+        view === 'Table' ? { start: floorHour(now).subtract({ hours: 23 }), end: now } : null,
+        'last24-hourly',
+    );
     const comparing = compareWith !== 'none';
     const comparisonStart = comparing ? shiftBack(span.start, compareWith, picked, todayDate) : span.start;
     const comparison = useOptionalPast(
         comparing ? { start: comparisonStart, end: shiftBack(span.end, compareWith, picked, todayDate) } : null,
         `${compareWith}|${picked.toString()}`,
+        STEP,
     );
 
     const records = past.loading ? [] : past.value;
     const labels = Array.from({ length: SLOTS }, (_, i) => {
         if (i === SLOTS - 1) return 'Now';
-        const t = slotTime(span.start, i);
-        const hour = `${String(t.hour).padStart(2, '0')}:00`;
-        return t.toPlainDate().equals(todayDate) ? hour : `Yesterday ${hour}`;
+        const t = slotTime(span.start, i, STEP);
+        return t.toPlainDate().equals(todayDate) ? hhmm(t) : `Yesterday ${hhmm(t)}`;
     });
-    const ticks = [0, 6, 12, 18].map(index => ({ index, label: `${String(slotTime(span.start, index).hour).padStart(2, '0')}:00` }))
-        .concat([{ index: SLOTS - 1, label: 'Now' }]);
+    // Every six clock hours, then "Now".
+    const ticks = labels.flatMap((_, index) => {
+        const t = slotTime(span.start, index, STEP);
+        return index < SLOTS - 1 - TICK_CLEARANCE && t.minute === 0 && t.hour % 6 === 0 ? [{ index, label: hhmm(t) }] : [];
+    }).concat([{ index: SLOTS - 1, label: 'Now' }]);
     const compareLabel = compareWith === 'date'
         ? shortDate(picked)
         : COMPARE_OPTIONS.find(o => o.value === compareWith)?.label ?? '';
@@ -84,16 +98,17 @@ const TodayTab: React.FC<{ today: TodayData; now: Temporal.Instant }> = ({ today
                     <MetricLanes
                         records={records}
                         start={span.start}
+                        step={STEP}
                         labels={labels}
                         ticks={ticks}
-                        nights={nightBands(records, span.start, SLOTS)}
+                        nights={nightBands(records, span.start, SLOTS, STEP)}
                         summary="now"
                         comparison={comparing ? { records: comparison.value, start: comparisonStart, label: compareLabel, phrase: compareWith === 'date' ? shortDate(picked) : undefined, loading: comparison.loading } : null}
                         headline={{ rain: `${fmt(today.totalrainmm ?? 0)} mm today` }}
                     />
-                ) : (
-                    <HourlyTable records={records} highlightLast title="Hourly · drag or scroll sideways" />
-                )}
+                ) : hourly.value ? (
+                    <HourlyTable records={hourly.value} highlightLast title="Hourly · drag or scroll sideways" />
+                ) : <Loading />}
             </section>
         </>
     );

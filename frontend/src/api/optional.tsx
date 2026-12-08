@@ -18,8 +18,8 @@ type State =
  * With a matching `staleKey` the previous series stays visible while a
  * refreshed range loads.
  */
-export const useOptionalPast = (range: Range | null, staleKey?: string): { loading: boolean; value: HourRecord[] | null } => {
-    const key = range ? `${range.start.toString()}|${range.end.toString()}` : '';
+export const useOptionalPast = (range: Range | null, staleKey?: string, step = 60): { loading: boolean; value: HourRecord[] | null } => {
+    const key = range ? `${range.start.toString()}|${range.end.toString()}|${step}` : '';
     const [state, setState] = useState<State | null>(null);
 
     useEffect(() => {
@@ -27,7 +27,7 @@ export const useOptionalPast = (range: Range | null, staleKey?: string): { loadi
             return;
         }
         const controller = new AbortController();
-        fetchPastRecords(range.start, range.end, controller.signal)
+        fetchPastRecords(range.start, range.end, controller.signal, step)
             .then(value => setState({ key, staleKey, status: 'ready', value }))
             .catch(error => {
                 if (!controller.signal.aborted) {

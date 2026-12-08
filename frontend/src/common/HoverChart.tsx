@@ -40,29 +40,36 @@ interface Props {
     height: number;
     zeroBase?: boolean;
     ariaLabel: string;
+    /** Lines carry on across this many missing slots or fewer, as for a
+     * brief outage; longer gaps break them. None unless given. */
+    bridge?: number;
 }
 
 const W = 1000;
 
 const fmtValue = (value: number, places: number) => value.toFixed(places);
 
-/** Splits a series at gaps so lines don't bridge missing hours. */
-const segments = (values: Series): { index: number; value: number }[][] => {
+/** Splits a series at gaps longer than `bridge` slots, so lines only join
+ * readings either side of a short one. */
+const segments = (values: Series, bridge: number): { index: number; value: number }[][] => {
     const result: { index: number; value: number }[][] = [];
     let current: { index: number; value: number }[] = [];
     values.forEach((value, index) => {
         if (value == null) {
-            if (current.length) result.push(current);
-            current = [];
-        } else {
-            current.push({ index, value });
+            return;
         }
+        const previous = current[current.length - 1];
+        if (previous && index - previous.index - 1 > bridge) {
+            result.push(current);
+            current = [];
+        }
+        current.push({ index, value });
     });
     if (current.length) result.push(current);
     return result;
 };
 
-const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], nowFrac = null, height, zeroBase, ariaLabel }) => {
+const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], nowFrac = null, height, zeroBase, ariaLabel, bridge = 0 }) => {
     const [hover, setHover] = useState<number | null>(null);
     const slots = labels.length;
     const last = Math.max(1, slots - 1);
@@ -89,7 +96,8 @@ const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], 
 
         const paths = lines.map(line => {
             const Y = yOf(line);
-            return segments(line.values).map(seg => ({
+            return segments(line.values, bridge).map(seg => ({
+                start: seg[0].index,
                 line: seg.map(p => `${X(p.index).toFixed(1)},${Y(p.value).toFixed(1)}`).join(' '),
                 area: `${X(seg[0].index).toFixed(1)},${height} ${seg.map(p => `${X(p.index).toFixed(1)},${Y(p.value).toFixed(1)}`).join(' ')} ${X(seg[seg.length - 1].index).toFixed(1)},${height}`,
             }));
@@ -121,7 +129,7 @@ const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], 
             ...(second ? labelsFor(second, own[0].unit, true) : []),
         ];
         return { yOf, paths, barRects, yLabels, grid: [0.25, 0.5, 0.75].map(f => top + (height - bottom - top) * f) };
-    }, [lines, bars, height, zeroBase, X, last]);
+    }, [lines, bars, height, zeroBase, X, last, bridge]);
 
     const lastIndexWithData = useMemo(() => {
         let max = -1;
@@ -168,21 +176,21 @@ const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], 
         <div className="chart">
             <div className="chart__plot" style={{ height }}>
                 <svg className="chart__svg" viewBox={`0 0 ${W} ${height}`} preserveAspectRatio="none" aria-hidden="true">
-                    {nights.map(([from, to], i) => (
-                        <rect key={i} x={from * W} y={0} width={Math.max(0, (to - from) * W)} height={height} style={{ fill: 'var(--night)' }} />
+                    {nights.map(([from, to]) => (
+                        <rect key={`${from}-${to}`} x={from * W} y={0} width={Math.max(0, (to - from) * W)} height={height} style={{ fill: 'var(--night)' }} />
                     ))}
-                    {geometry.grid.map((y, i) => (
-                        <line key={i} x1={0} x2={W} y1={y} y2={y} style={{ stroke: 'var(--grid)' }} strokeWidth={1} vectorEffect="non-scaling-stroke" />
+                    {geometry.grid.map(y => (
+                        <line key={y} x1={0} x2={W} y1={y} y2={y} style={{ stroke: 'var(--grid)' }} strokeWidth={1} vectorEffect="non-scaling-stroke" />
                     ))}
-                    {bars && geometry.barRects.map((r, i) => (
-                        <rect key={i} x={r.x} y={r.y} width={r.w} height={r.h} style={{ fill: bars.color }} />
+                    {bars && geometry.barRects.map(r => (
+                        <rect key={r.x} x={r.x} y={r.y} width={r.w} height={r.h} style={{ fill: bars.color }} />
                     ))}
-                    {lines.map((line, li) => line.area && geometry.paths[li].map((seg, si) => (
-                        <polygon key={`a${li}-${si}`} points={seg.area} style={{ fill: line.color }} opacity={0.12} />
+                    {lines.map((line, li) => line.area && geometry.paths[li].map(seg => (
+                        <polygon key={`a-${line.name}-${seg.start}`} points={seg.area} style={{ fill: line.color }} opacity={0.12} />
                     )))}
-                    {lines.map((line, li) => geometry.paths[li].map((seg, si) => (
+                    {lines.map((line, li) => geometry.paths[li].map(seg => (
                         <polyline
-                            key={`l${li}-${si}`}
+                            key={`l-${line.name}-${seg.start}`}
                             points={seg.line}
                             fill="none"
                             style={{ stroke: line.color }}
@@ -193,8 +201,8 @@ const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], 
                         />
                     )))}
                 </svg>
-                {geometry.yLabels.map((label, i) => (
-                    <div key={i} className={label.left ? 'chart__ylabel chart__ylabel--left' : 'chart__ylabel'} style={{ top: `${label.top}%` }}>{label.text}</div>
+                {geometry.yLabels.map(label => (
+                    <div key={`${label.left}-${label.top}`} className={label.left ? 'chart__ylabel chart__ylabel--left' : 'chart__ylabel'} style={{ top: `${label.top}%` }}>{label.text}</div>
                 ))}
                 {nowFrac != null && nowFrac >= 0 && nowFrac < 1 && <div className="chart__now" style={{ left: `${nowFrac * 100}%` }} />}
                 {hover != null && (

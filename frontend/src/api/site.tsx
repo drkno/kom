@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react';
+import { createContext, use } from 'react';
 
 /** A location the server can show, for the picker. */
 export interface LocationInfo { id: string; name: string }
@@ -104,4 +104,4 @@ export const chooseLocation = (id: string): void => {
 
 export const SiteContext = createContext<Site>(DEFAULT_SITE);
 
-export const useSite = (): Site => useContext(SiteContext);
+export const useSite = (): Site => use(SiteContext);

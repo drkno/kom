@@ -25,7 +25,7 @@ const SceneBackdrop: React.FC<{ scene: Scene }> = ({ scene }) => (
             </div>
         )}
         {scene === 'rain' && <div className="scene__rain" />}
-        {scene === 'night' && STARS.map((style, i) => <div key={i} className="scene__star" style={style} />)}
+        {scene === 'night' && STARS.map(style => <div key={`${style.left}-${style.top}`} className="scene__star" style={style} />)}
         {(scene === 'sunrise' || scene === 'sunset') && <div className="scene__horizon" />}
     </div>
 );

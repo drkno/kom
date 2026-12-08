@@ -36,16 +36,19 @@ impl LocationFilter {
     }
 }
 
-/// Hourly mean of each room's readings, stamped like the weather rows with
-/// the end of the hour. Hours without readings are left out, not filled.
+/// Mean of each room's readings per `step_minutes` window, stamped like the
+/// weather rows with the end of the window. Windows without readings are
+/// left out, not filled.
 pub(crate) fn build_rooms_hourly_flux(
     bucket: &str,
     location: &LocationFilter,
     tz: &Zone,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
+    step_minutes: u32,
 ) -> String {
     let zone = zone_preamble(tz);
+    let every = window(step_minutes);
     let rooms = in_storage(
         bucket,
         "indoor",
@@ -55,13 +58,13 @@ pub(crate) fn build_rooms_hourly_flux(
         end,
         &["tempc", "humidity"],
         "mean",
-        "1h",
+        &every,
         &["room", "_field"],
     );
     format!(
         r#"{zone}
 {rooms}
-|> aggregateWindow(every: 1h, fn: mean, createEmpty: false, location: tz)
+|> aggregateWindow(every: {every}, fn: mean, createEmpty: false, location: tz)
 |> pivot(rowKey: ["_time", "room"], columnKey: ["_field"], valueColumn: "_value")
 |> group()
 |> sort(columns: ["_time"])
@@ -133,6 +136,16 @@ fn zone_preamble(tz: &Zone) -> String {
     )
 }
 
+/// The Flux duration of a `step_minutes` window: "1h" for an hour.
+fn window(step_minutes: u32) -> String {
+    debug_assert!(step_minutes > 0 && 60 % step_minutes == 0);
+    if step_minutes == 60 {
+        "1h".to_string()
+    } else {
+        format!("{step_minutes}m")
+    }
+}
+
 fn flux_time(t: DateTime<Utc>) -> String {
     format!(
         "time(v: \"{}\")",
@@ -179,7 +192,8 @@ pub(crate) fn offset_spans(
 }
 
 /// Points of `fields` in `measurement` between `start` and `end`, reduced by
-/// `func` to the site's local hours or days (`every`: "1h" or "1d"), stamped
+/// `func` to the site's local days, hours or minutes (`every`: "1d", "1h" or
+/// a whole number of minutes dividing an hour, such as "10m"), stamped
 /// with each window's start, and merged across series (the gateway's address
 /// and tags have changed over time), sorted by time. A series can still have
 /// two rows for one local window, where daylight saving split it.
@@ -201,10 +215,15 @@ fn in_storage(
     every: &str,
     group: &[&str],
 ) -> String {
-    let period = match every {
+    let period: i64 = match every {
         "1h" => 3600,
         "1d" => 86400,
-        _ => unreachable!("windows are hours or days"),
+        minutes => {
+            60 * minutes
+                .strip_suffix('m')
+                .and_then(|m| m.parse::<i64>().ok())
+                .expect("windows are days, hours or minutes")
+        }
     };
     let loc = location.flux();
     let fields = fields
@@ -406,9 +425,10 @@ fn current_from(latest: Vec<FieldValueFlux>, wind: Vec<FieldValueFlux>) -> Curre
 /// hours missing a reading at the start can take the last one before.
 const FILL_LOOKBACK: TimeDelta = TimeDelta::days(2);
 
-/// Each series' statistics for the site's local hours from `start` (less
-/// [`FILL_LOOKBACK`]) to `end`, reduced in storage: one row per series,
-/// field, statistic (`stat`) and hour, stamped with the hour's start.
+/// Each series' statistics for the site's local `step_minutes` windows
+/// (hours, for 60) from `start` (less [`FILL_LOOKBACK`]) to `end`, reduced
+/// in storage: one row per series, field, statistic (`stat`) and window,
+/// stamped with the window's start.
 /// [`assemble_hours`] merges the series and puts the hours together; doing
 /// that in Flux made the query several times slower.
 pub(crate) fn build_range_flux(
@@ -417,8 +437,10 @@ pub(crate) fn build_range_flux(
     tz: &Zone,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
+    step_minutes: u32,
 ) -> String {
     let early = start - FILL_LOOKBACK;
+    let every = window(step_minutes);
     let hourly = |fields: &[&str], func: &str, stat: &str| {
         format!(
             "{}\n    |> set(key: \"stat\", value: \"{stat}\")",
@@ -431,7 +453,7 @@ pub(crate) fn build_range_flux(
                 end,
                 fields,
                 func,
-                "1h",
+                &every,
                 &["_measurement", "_field"],
             )
             .replace('\n', "\n    ")
@@ -481,22 +503,25 @@ pub(crate) fn build_range_flux(
     )
 }
 
-/// Hourly records from `start` to `end` (see [`assemble_hours`]).
+/// Records of each `step_minutes` window (hours, for 60) from `start` to
+/// `end` (see [`assemble_hours`]).
 pub(crate) async fn query_hours(
     state: &Arc<ServerState>,
     location: &LocationFilter,
     tz: &Zone,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
+    step_minutes: u32,
 ) -> Result<Vec<HourRecordFlux>, ApiError> {
-    let flux = build_range_flux(&state.bucket, location, tz, start, end);
+    let flux = build_range_flux(&state.bucket, location, tz, start, end, step_minutes);
     let stats: Vec<FieldValueFlux> = state.client.query(&flux).await?;
-    Ok(assemble_hours(stats, start, end))
+    Ok(assemble_hours(stats, start, end, step_minutes))
 }
 
-/// Puts each hour's statistics (`stats`, stamped with the hour's start)
-/// together into records, stamped with the end of the hour (or `end`, for
-/// the unfinished one). Wind direction is the direction of the hour's mean
+/// Puts each window's statistics (`stats`, stamped with the window's start;
+/// windows are `step_minutes` long, an hour for 60) together into records,
+/// stamped with the end of the window (or `end`, for the unfinished one).
+/// "Hour" below means such a window. Wind direction is the direction of the hour's mean
 /// unit vector (`winddir_east`, `winddir_north`). Only hours
 /// ending after `start` are kept: earlier ones only seed the fills. Several
 /// series' values for one hour are combined. An hour missing a reading takes
@@ -506,6 +531,7 @@ pub(crate) fn assemble_hours(
     stats: Vec<FieldValueFlux>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
+    step_minutes: u32,
 ) -> Vec<HourRecordFlux> {
     /// One field's statistic for one hour, over every series.
     struct Merged {
@@ -548,7 +574,8 @@ pub(crate) fn assemble_hours(
             (Some(east), Some(north)) => Some(Bearing { east, north }.mean()),
             _ => None,
         };
-        let hour_end = DateTime::from_timestamp(hour_start + 3600, 0).expect("a valid time");
+        let hour_end = DateTime::from_timestamp(hour_start + 60 * i64::from(step_minutes), 0)
+            .expect("a valid time");
         let time = hour_end.min(end);
         let record = HourRecordFlux {
             time: time.fixed_offset(),
@@ -797,7 +824,7 @@ mod tests {
                 north(&[350.0, 20.0]),
             ),
         ];
-        let hours = assemble_hours(stats, start, end);
+        let hours = assemble_hours(stats, start, end, 60);
         let times: Vec<String> = hours.iter().map(|h| h.time.to_rfc3339()).collect();
         // Stamped with the hour's end; the unfinished hour with `end`.
         assert_eq!(
@@ -826,6 +853,24 @@ mod tests {
         assert_eq!(three.windgustmeankph, 12.0, "carried");
         assert_eq!(now.rainmm, 0.2);
         assert_eq!(now.tempc, 22.0);
+    }
+
+    #[test]
+    fn assembles_shorter_windows_stamped_with_their_end() {
+        let (start, end) = (utc("2026-12-07T02:00:00Z"), utc("2026-12-07T02:25:00Z"));
+        let stats = vec![
+            row("2026-12-07T02:00:00Z", "tempc", "mean", 20.0),
+            row("2026-12-07T02:00:00Z", "rainmm", "sum", 0.4),
+            row("2026-12-07T02:20:00Z", "tempc", "mean", 21.0),
+        ];
+        let windows = assemble_hours(stats, start, end, 10);
+        let times: Vec<String> = windows.iter().map(|w| w.time.to_rfc3339()).collect();
+        assert_eq!(
+            times,
+            ["2026-12-07T02:10:00+00:00", "2026-12-07T02:25:00+00:00"]
+        );
+        assert_eq!(windows[0].rainmm, 0.4);
+        assert_eq!(windows[1].tempc, 21.0);
     }
 
     #[test]

@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { Temporal } from 'temporal-polyfill';
 import { loadPastDataForRange, useOptionalPast, type HourRecord } from '../api';
-import { floorHour, nightBands, slotsUntil, slotTime } from '../api/series.tsx';
+import { floorHour, floorMinutes, nightBands, slotsUntil, slotTime } from '../api/series.tsx';
 import MetricLanes from '../common/MetricLanes.tsx';
 import CompareControl from '../common/CompareControl.tsx';
 import HourlyTable from '../common/HourlyTable.tsx';
@@ -25,6 +25,17 @@ const COMPARE_OPTIONS = [
 type CompareWith = typeof COMPARE_OPTIONS[number]['value'];
 
 interface Range { start: Temporal.Instant; end: Temporal.Instant }
+
+/**
+ * Minutes each chart point covers: finer for shorter ranges, keeping each
+ * chart to a few hundred points (and the query near an hourly one's speed),
+ * and hourly beyond a week, as the backend only allows shorter windows that far.
+ */
+const stepFor = ({ start, end }: Range): number => {
+    const hours = end.since(start).total('hours');
+    return hours <= 24 ? 10 : hours <= 72 ? 15 : hours <= 168 ? 30 : 60;
+};
+const stepName = (step: number) => step === 60 ? 'hourly' : `every ${step} min`;
 
 const toInput = (instant: Temporal.Instant) =>
     instant.toZonedDateTimeISO(zone).toPlainDateTime().round({ smallestUnit: 'minute', roundingMode: 'trunc' }).toString({ smallestUnit: 'minute' });
@@ -50,16 +61,16 @@ const dateStyle = ({ start, end }: Range) => {
 
 const hhmm = (z: Temporal.ZonedDateTime) => `${String(z.hour).padStart(2, '0')}:${String(z.minute).padStart(2, '0')}`;
 
-const rangeLabel = (range: Range) => {
+const rangeLabel = (range: Range, step: number) => {
     const { s, e, date } = dateStyle(range);
-    return `${date(s)}, ${hhmm(s)} – ${date(e)}, ${hhmm(e)} · hourly`;
+    return `${date(s)}, ${hhmm(s)} – ${date(e)}, ${hhmm(e)} · ${stepName(step)}`;
 };
 
-const at = (range: Range, record?: HourRecord) => {
+const at = (range: Range, step: number, record?: HourRecord) => {
     if (!record) return '';
-    // Label the hour by its start: the row is stamped with its end.
-    const z = toZoned(record.time).subtract({ hours: 1 });
-    return `${dateStyle(range).day(z)} ${String(z.hour).padStart(2, '0')}:00`;
+    // Label the window by its start: the row is stamped with its end.
+    const z = toZoned(record.time).subtract({ minutes: step });
+    return `${dateStyle(range).day(z)} ${hhmm(z)}`;
 };
 
 const extreme = (records: HourRecord[], pick: (r: HourRecord) => number | undefined, dir: 1 | -1) => {
@@ -74,12 +85,12 @@ const extreme = (records: HourRecord[], pick: (r: HourRecord) => number | undefi
 
 interface DaySummary { date: Temporal.PlainDate; hi?: number; lo?: number; rain: number }
 
-const byDay = (records: HourRecord[]): DaySummary[] => {
+const byDay = (records: HourRecord[], step: number): DaySummary[] => {
     const days = new Map<string, DaySummary>();
     for (const r of records) {
-        // Rows are stamped with the end of their hour, so the hour ending at
-        // midnight belongs to the day before.
-        const date = toZoned(r.time).subtract({ hours: 1 }).toPlainDate();
+        // Rows are stamped with the end of their window, so the one ending
+        // at midnight belongs to the day before.
+        const date = toZoned(r.time).subtract({ minutes: step }).toPlainDate();
         const key = date.toString();
         const day = days.get(key) ?? { date, rain: 0 };
         const hi = r.tempcmax ?? r.tempc;
@@ -129,12 +140,18 @@ const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
     };
     const shownDraft = preset === 'Custom' ? draft : { start: toInput(range.start), end: toInput(range.end) };
 
+    const step = stepFor(range);
+    // The table reads hours, so finer charts leave it a query of its own, made only when shown.
+    const hourly = useOptionalPast(
+        step < 60 && view === 'Table' ? { start: range.start, end: range.end } : null,
+        preset === 'Custom' ? `custom|${range.start.toString()}` : preset,
+    );
     // Keep showing the old data while a preset refreshes; show loading when the range itself changes.
-    const result = loadPastDataForRange(range.start, range.end, preset === 'Custom' ? `custom|${range.start.toString()}` : preset);
-    const records = useMemo(() => (result.loading ? [] : result.value), [result]);
+    const result = loadPastDataForRange(range.start, range.end, preset === 'Custom' ? `custom|${range.start.toString()}` : preset, step);
+    const records = result.loading ? [] : result.value;
 
-    const start = floorHour(range.start);
-    const slots = Math.max(2, slotsUntil(start, range.end));
+    const start = step === 60 ? floorHour(range.start) : floorMinutes(range.start, step);
+    const slots = Math.max(2, slotsUntil(start, range.end, step));
     const lengthHours = range.end.since(range.start).total('hours');
     const rangeStartDate = range.start.toZonedDateTimeISO(zone).toPlainDate();
     const shift = (i: Temporal.Instant) => {
@@ -150,6 +167,7 @@ const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
     const comparison = useOptionalPast(
         comparing ? { start: shift(range.start), end: shift(range.end) } : null,
         `${compareWith}|${picked.toString()}|${preset}`,
+        step,
     );
     const compareLabel = compareWith === 'date'
         ? `From ${shortDate(picked)}`
@@ -157,17 +175,18 @@ const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
 
     const { date, day } = dateStyle(range);
     const labels = Array.from({ length: slots }, (_, i) => {
-        const t = slotTime(start, i);
-        return `${date(t)}, ${String(t.hour).padStart(2, '0')}:00`;
+        const t = slotTime(start, i, step);
+        return `${date(t)}, ${hhmm(t)}`;
     });
-    const dayStarts = labels.map((_, i) => i).filter(i => i === 0 || slotTime(start, i).hour === 0);
+    const isMidnight = (t: Temporal.ZonedDateTime) => t.hour === 0 && t.minute === 0;
+    const dayStarts = labels.map((_, i) => i).filter(i => i === 0 || isMidnight(slotTime(start, i, step)));
     const every = Math.ceil(dayStarts.length / 8);
     const ticks = dayStarts.filter((_, n) => n % every === 0).map(index => {
-        const t = slotTime(start, index);
-        return { index, label: index === 0 && t.hour !== 0 ? `${day(t)} ${String(t.hour).padStart(2, '0')}:00` : date(t) };
+        const t = slotTime(start, index, step);
+        return { index, label: index === 0 && !isMidnight(t) ? `${day(t)} ${hhmm(t)}` : date(t) };
     });
 
-    const days = byDay(records);
+    const days = byDay(records, step);
     const lowOf = (r: HourRecord) => r.tempcmin ?? r.tempc;
     const highOf = (r: HourRecord) => r.tempcmax ?? r.tempc;
     const uvOf = (r: HourRecord) => r.uvmax ?? r.uv;
@@ -179,12 +198,12 @@ const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
     const rainTotal = records.reduce((sum, r) => sum + (r.totalrainmm ?? 0), 0);
     const rainyDays = days.filter(d => d.rain >= 0.2).length;
     const summary = [
-        { label: 'Low', value: low ? `${fmt(lowOf(low))}°` : '--', note: at(range, low) },
-        { label: 'High', value: high ? `${fmt(highOf(high))}°` : '--', note: at(range, high) },
+        { label: 'Low', value: low ? `${fmt(lowOf(low))}°` : '--', note: at(range, step, low) },
+        { label: 'High', value: high ? `${fmt(highOf(high))}°` : '--', note: at(range, step, high) },
         { label: 'Rain', value: `${fmt(rainTotal)} mm`, note: `${rainyDays} rainy day${rainyDays === 1 ? '' : 's'}` },
-        { label: 'Strongest gust', value: gust ? `${fmt(gust.windgustkph, 0)} kph` : '--', note: gust ? `${at(range, gust)} · ${windName(gust.winddir)}` : '' },
+        { label: 'Strongest gust', value: gust ? `${fmt(gust.windgustkph, 0)} kph` : '--', note: gust ? `${at(range, step, gust)} · ${windName(gust.winddir)}` : '' },
         { label: 'Humidity', value: humid.length ? `${fmt(humid.reduce((s, r) => s + (r.humidity as number), 0) / humid.length, 0)}%` : '--', note: 'average' },
-        { label: 'UV peak', value: uvPeak ? fmt(uvOf(uvPeak), 0) : '--', note: at(range, uvPeak) },
+        { label: 'UV peak', value: uvPeak ? fmt(uvOf(uvPeak), 0) : '--', note: at(range, step, uvPeak) },
     ];
 
     return (
@@ -192,7 +211,7 @@ const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
             <section className="page-head">
                 <div>
                     <h1 className="page-title">Past weather</h1>
-                    <p className="page-sub">{rangeLabel(range)}</p>
+                    <p className="page-sub">{rangeLabel(range, step)}</p>
                 </div>
                 <div className="controls">
                     <Segmented label="Range" options={PRESETS} value={preset} onChange={choosePreset} />
@@ -246,7 +265,7 @@ const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
 
                     <section aria-labelledby="hourly-title">
                         <div className="section-head">
-                            <h2 id="hourly-title" className="section-title">Hour by hour</h2>
+                            <h2 id="hourly-title" className="section-title">{view === 'Table' || step === 60 ? 'Hour by hour' : `Every ${step} minutes`}</h2>
                             <div className="controls" style={{ alignItems: 'center' }}>
                                 <CompareControl
                                     options={COMPARE_OPTIONS}
@@ -264,15 +283,16 @@ const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
                             <MetricLanes
                                 records={records}
                                 start={start}
+                                step={step}
                                 labels={labels}
                                 ticks={ticks}
-                                nights={nightBands(records, start, slots)}
+                                nights={nightBands(records, start, slots, step)}
                                 summary="range"
                                 comparison={comparing ? { records: comparison.value, start: shift(start), label: compareLabel, phrase: compareWith === 'date' ? `the period from ${shortDate(picked)}` : undefined, loading: comparison.loading } : null}
                             />
-                        ) : (
-                            <HourlyTable records={records} title="Hourly · drag or scroll sideways" />
-                        )}
+                        ) : step === 60 || hourly.value ? (
+                            <HourlyTable records={step === 60 ? records : hourly.value ?? []} title="Hourly · drag or scroll sideways" />
+                        ) : <Loading />}
                     </section>
                 </>
             )}

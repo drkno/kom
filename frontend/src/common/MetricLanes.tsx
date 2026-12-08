@@ -6,6 +6,10 @@ import { lastValue, seriesMax, seriesMin, seriesSum, toSlots, type Series } from
 import HoverChart, { type ChartLine, type ChartTick } from './HoverChart.tsx';
 import { fmt, windName } from '../util/weather.tsx';
 
+/** Outages this long or shorter are drawn through rather than as gaps; at
+ * an hour a slot, no gap is short enough. */
+const BRIDGE_MINUTES = 30;
+
 export type MetricKey = 'temp' | 'rain' | 'wind' | 'humidity' | 'uv' | 'solar';
 
 export interface Comparison {
@@ -21,6 +25,8 @@ export interface Comparison {
 interface Props {
     records: HourRecord[];
     start: Temporal.Instant;
+    /** Minutes each record (and slot) covers; an hour unless given. */
+    step?: number;
     labels: string[];
     ticks: ChartTick[];
     nights: [number, number][];
@@ -103,11 +109,11 @@ const METRICS: Metric[] = [
 ];
 
 const MetricLanes: React.FC<Props> = ({
-    records, start, labels, ticks, nights, nowFrac, summary, comparison, headline = {},
+    records, start, step = 60, labels, ticks, nights, nowFrac, summary, comparison, headline = {},
 }) => {
     const sources = useIndoorSources();
     const slots = labels.length;
-    const slot = (pick: (r: HourRecord) => number | undefined) => toSlots(records, start, slots, pick);
+    const slot = (pick: (r: HourRecord) => number | undefined) => toSlots(records, start, slots, pick, step);
     const latestWindDir = [...records].reverse().find(r => r.winddir != null)?.winddir;
 
     return (
@@ -115,7 +121,7 @@ const MetricLanes: React.FC<Props> = ({
             {METRICS.map((metric, index) => {
                 const main = slot(metric.main);
                 const compareSeries = comparison?.records
-                    ? toSlots(comparison.records, comparison.start, slots, metric.main)
+                    ? toSlots(comparison.records, comparison.start, slots, metric.main, step)
                     : null;
 
                 const lines: ChartLine[] = [
@@ -182,6 +188,7 @@ const MetricLanes: React.FC<Props> = ({
                             height={metric.height}
                             zeroBase={metric.zeroBase}
                             ariaLabel={`${metric.label} chart`}
+                            bridge={Math.floor(BRIDGE_MINUTES / step)}
                         />
                     </section>
                 );

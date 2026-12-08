@@ -55,6 +55,9 @@ const Compass: React.FC<{ direction?: number }> = ({ direction }) => (
     </svg>
 );
 
+/** The rose's eight sectors, 0 (north) to 7, clockwise. */
+const SECTORS = [0, 1, 2, 3, 4, 5, 6, 7];
+
 const WindRose: React.FC<{ records: HourRecord[]; current?: number }> = ({ records, current }) => {
     const sectors = new Array(8).fill(0);
     for (const record of records) {
@@ -71,7 +74,8 @@ const WindRose: React.FC<{ records: HourRecord[]; current?: number }> = ({ recor
             <svg width={120} height={120} viewBox="0 0 100 100" role="img" aria-label={sectors.some(Boolean) ? `Wind over the last 24 hours, mostly from the ${windNameLong(busiest * 45)}` : 'No wind recorded in the last 24 hours'}>
                 <circle cx={50} cy={50} r={42} style={{ fill: 'none', stroke: 'var(--wind-ring)' }} strokeWidth={1} />
                 <circle cx={50} cy={50} r={21} style={{ fill: 'none', stroke: 'var(--wind-ring)' }} strokeWidth={1} strokeDasharray="2 3" />
-                {sectors.map((count, s) => {
+                {SECTORS.map(s => {
+                    const count = sectors[s];
                     if (!count) return null;
                     const r = 6 + (36 * count) / max;
                     const a1 = ((s * 45 - 19) * Math.PI) / 180;

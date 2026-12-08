@@ -52,14 +52,16 @@ const mockValuesForTesting: HourRecord[] = [
 ];
 
 /**
- * Hourly records are stamped with the end of the hour they cover, and the API
- * returns those ending after the start it is given. Asking from an hour early
- * makes the first record returned the hour ending at `start`.
+ * Records cover windows of `step` minutes (an hour unless given), are stamped
+ * with the end of the window they cover, and the API returns those ending
+ * after the start it is given. Asking from a window early makes the first
+ * record returned the window ending at `start`.
  */
-export const fetchPastRecords = async (start: Temporal.Instant, end: Temporal.Instant, signal?: AbortSignal): Promise<HourRecord[]> => {
+export const fetchPastRecords = async (start: Temporal.Instant, end: Temporal.Instant, signal?: AbortSignal, step = 60): Promise<HourRecord[]> => {
     const url = apiUrl('/api/past', {
-        start: start.subtract({ hours: 1 }).toZonedDateTimeISO(zone).toString({ timeZoneName: 'never' }),
+        start: start.subtract({ minutes: step }).toZonedDateTimeISO(zone).toString({ timeZoneName: 'never' }),
         end: end.toZonedDateTimeISO(zone).toString({ timeZoneName: 'never' }),
+        ...(step === 60 ? {} : { step: String(step) }),
     });
     const res = await fetch(url, { signal });
     if (!res.ok) {
@@ -68,13 +70,13 @@ export const fetchPastRecords = async (start: Temporal.Instant, end: Temporal.In
     return (await res.json()).map(normaliseHourRecord);
 };
 
-/** `staleKey`: see useApi. */
-const usePastApi = (valuesFrom: Temporal.Instant, valuesTo: Temporal.Instant, staleKey?: string): LoadingOrValue<HourRecord[]> =>
+/** `staleKey`: see useApi. `step`: window length in minutes. */
+const usePastApi = (valuesFrom: Temporal.Instant, valuesTo: Temporal.Instant, staleKey?: string, step = 60): LoadingOrValue<HourRecord[]> =>
     useApi(
-        { start: valuesFrom, end: valuesTo },
+        { start: valuesFrom, end: valuesTo, step },
         [],
         mockValuesForTesting,
-        async ({ start, end }) => fetchPastRecords(start, end),
+        async ({ start, end, step }) => fetchPastRecords(start, end, undefined, step),
         staleKey);
 
 export default usePastApi;

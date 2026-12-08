@@ -47,6 +47,9 @@ const ROWS: RowDef[] = [
 ];
 
 // Each month is stamped with the instant it began in the location's zone.
+/** Months of the year, 1 to 12. */
+const MONTHS = Array.from({ length: 12 }, (_, i) => i + 1);
+
 const monthOf = (m: MonthRecord) => Temporal.Instant.from(m.time).toZonedDateTimeISO(zone).month;
 const yearOf = (m: MonthRecord) => Temporal.Instant.from(m.time).toZonedDateTimeISO(zone).year;
 
@@ -124,9 +127,10 @@ const YearCard: React.FC<{ year: number; months: MonthRecord[]; currentYear: num
                                         {row.group && <div className="stats-table__group">{row.group}</div>}
                                         {row.label}
                                     </th>
-                                    {byMonth.map((m, i) => {
+                                    {MONTHS.map(month => {
+                                        const m = byMonth[month - 1];
                                         const v = m ? row.value(m) : undefined;
-                                        return <td key={i} style={v != null && row.style ? row.style(v) : undefined}>{v == null ? <span className="muted">–</span> : fmt(v, row.places)}</td>;
+                                        return <td key={month} style={v != null && row.style ? row.style(v) : undefined}>{v == null ? <span className="muted">–</span> : fmt(v, row.places)}</td>;
                                     })}
                                     <td className="is-year" style={yearValue != null && row.style ? row.style(yearValue) : undefined}>
                                         {yearValue == null ? '–' : fmt(yearValue, row.places)}
