@@ -43,6 +43,11 @@ interface Props {
     /** Lines carry on across this many missing slots or fewer, as for a
      * brief outage; longer gaps break them. None unless given. */
     bridge?: number;
+    /** Plot each value at the middle of its slot, not on a slot boundary,
+     * so bars at either end aren't cut in half (as for months of a year). */
+    slotted?: boolean;
+    /** Share of the height kept below the lines for the bars. */
+    barShare?: number;
 }
 
 const W = 1000;
@@ -69,15 +74,15 @@ const segments = (values: Series, bridge: number): { index: number; value: numbe
     return result;
 };
 
-const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], nowFrac = null, height, zeroBase, ariaLabel, bridge = 0 }) => {
+const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], nowFrac = null, height, zeroBase, ariaLabel, bridge = 0, slotted = false, barShare = 0.3 }) => {
     const [hover, setHover] = useState<number | null>(null);
     const slots = labels.length;
     const last = Math.max(1, slots - 1);
-    const X = useCallback((i: number) => (i / last) * W, [last]);
+    const X = useCallback((i: number) => (slotted ? (i + 0.5) / Math.max(1, slots) : i / last) * W, [slotted, slots, last]);
 
     const geometry = useMemo(() => {
         const top = 10;
-        const bottom = bars ? height * 0.3 : 8;
+        const bottom = bars ? height * barShare : 8;
         const scaleFor = (group: ChartLine[]) => {
             const all = group.flatMap(line => line.values.filter((v): v is number => v != null));
             let lo = all.length ? Math.min(...all) : 0;
@@ -106,10 +111,10 @@ const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], 
         let barRects: { x: number; y: number; w: number; h: number }[] = [];
         if (bars) {
             const barMax = Math.max(0.5, ...bars.values.filter((v): v is number => v != null));
-            const barWidth = Math.max(1, (W / last) * 0.6);
+            const barWidth = Math.max(1, (W / (slotted ? slots : last)) * 0.6);
             barRects = bars.values.flatMap((v, i) => {
                 if (v == null || v <= 0) return [];
-                const h = (v / barMax) * height * 0.26;
+                const h = (v / barMax) * height * (barShare - 0.04);
                 return [{ x: X(i) - barWidth / 2, y: height - h, w: barWidth, h }];
             });
         }
@@ -129,7 +134,7 @@ const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], 
             ...(second ? labelsFor(second, own[0].unit, true) : []),
         ];
         return { yOf, paths, barRects, yLabels, grid: [0.25, 0.5, 0.75].map(f => top + (height - bottom - top) * f) };
-    }, [lines, bars, height, zeroBase, X, last, bridge]);
+    }, [lines, bars, height, zeroBase, X, last, bridge, slots, slotted, barShare]);
 
     const lastIndexWithData = useMemo(() => {
         let max = -1;
@@ -141,7 +146,8 @@ const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], 
 
     const setFromPointer = (event: React.PointerEvent<HTMLDivElement>) => {
         const rect = event.currentTarget.getBoundingClientRect();
-        const index = Math.round(((event.clientX - rect.left) / rect.width) * last);
+        const frac = (event.clientX - rect.left) / rect.width;
+        const index = slotted ? Math.floor(frac * slots) : Math.round(frac * last);
         setHover(Math.max(0, Math.min(Math.max(0, lastIndexWithData), index)));
     };
 
@@ -264,7 +270,7 @@ const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], 
                             key={`${tick.index}-${tick.label}`}
                             style={{
                                 left: `${(X(tick.index) / W) * 100}%`,
-                                transform: tick.index === 0 ? 'none' : tick.index >= last ? 'translateX(-100%)' : 'translateX(-50%)',
+                                transform: slotted ? 'translateX(-50%)' : tick.index === 0 ? 'none' : tick.index >= last ? 'translateX(-100%)' : 'translateX(-50%)',
                             }}
                         >
                             {tick.label}

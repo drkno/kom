@@ -83,6 +83,13 @@ export interface MonthRecord {
   uv_absolute: number,
   uv_mean: number,
   raindayscount: number,
+  /** The local day (as the instant it began) of the month's record high. */
+  tempc_absolute_max_day?: string,
+  /** The local day of the month's record low. */
+  tempc_absolute_min_day?: string,
+  /** The month's wettest local day, and its rain. */
+  rain_max_day?: string,
+  rain_max_day_mm?: number,
 }
 
 export type LoadingOrValue<T> = {

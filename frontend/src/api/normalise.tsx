@@ -82,6 +82,10 @@ export const normaliseMonthRecord = (monthRecord: MonthRecord): MonthRecord => {
         uv_absolute: round(1, monthRecord.uv_absolute)!,
         uv_mean: round(1, monthRecord.uv_mean)!,
         raindayscount: round(1, monthRecord.raindayscount)!,
+        tempc_absolute_max_day: monthRecord.tempc_absolute_max_day,
+        tempc_absolute_min_day: monthRecord.tempc_absolute_min_day,
+        rain_max_day: monthRecord.rain_max_day,
+        rain_max_day_mm: round(1, monthRecord.rain_max_day_mm),
     };
 };
 

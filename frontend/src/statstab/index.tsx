@@ -30,14 +30,16 @@ interface RowDef {
     year: Agg;
     places: number;
     style?: (v: number) => React.CSSProperties;
+    /** When the month's value happened, for a record. */
+    day?: (m: MonthRecord) => string | undefined;
 }
 
 const ROWS: RowDef[] = [
-    { group: 'Temperature °C', label: 'Record high', value: m => m.tempc_absolute_max, year: max, places: 1, style: tempCell },
+    { group: 'Temperature °C', label: 'Record high', value: m => m.tempc_absolute_max, year: max, places: 1, style: tempCell, day: m => m.tempc_absolute_max_day },
     { label: 'Mean maximum', value: m => m.tempc_mean_max, year: mean, places: 1, style: tempCell },
     { label: 'Daily mean', value: m => m.tempc, year: mean, places: 1, style: tempCell },
     { label: 'Mean minimum', value: m => m.tempc_mean_min, year: mean, places: 1, style: tempCell },
-    { label: 'Record low', value: m => m.tempc_absolute_min, year: min, places: 1, style: tempCell },
+    { label: 'Record low', value: m => m.tempc_absolute_min, year: min, places: 1, style: tempCell, day: m => m.tempc_absolute_min_day },
     { group: 'Rain', label: 'Total rainfall mm', value: m => m.totalrainmm, year: sum, places: 1, style: rainCell },
     { label: 'Rainy days', value: m => m.raindayscount, year: sum, places: 0, style: daysCell },
     { group: 'Humidity %', label: 'Average daily max', value: m => m.humidity_mean_max, year: mean, places: 0, style: humidityCell },
@@ -52,6 +54,18 @@ const MONTHS = Array.from({ length: 12 }, (_, i) => i + 1);
 
 const monthOf = (m: MonthRecord) => Temporal.Instant.from(m.time).toZonedDateTimeISO(zone).month;
 const yearOf = (m: MonthRecord) => Temporal.Instant.from(m.time).toZonedDateTimeISO(zone).year;
+/** "12 Jan" for a day stamped with the instant it began. */
+const dayName = (instant?: string) => {
+    if (!instant) return undefined;
+    const day = Temporal.Instant.from(instant).toZonedDateTimeISO(zone);
+    return `${day.day} ${monthName(day.month)}`;
+};
+/** The month whose `pick` is most extreme by `better`, ties to the earliest. */
+const extremeMonth = (months: MonthRecord[], pick: (m: MonthRecord) => number | undefined, better: (a: number, b: number) => boolean) =>
+    months.reduce<MonthRecord | undefined>((best, m) => {
+        const v = pick(m);
+        return v != null && (best == null || better(v, pick(best)!)) ? m : best;
+    }, undefined);
 
 const YearCard: React.FC<{ year: number; months: MonthRecord[]; currentYear: number }> = ({ year, months, currentYear }) => {
     const byMonth: (MonthRecord | undefined)[] = Array.from({ length: 12 }, (_, i) => months.find(m => monthOf(m) === i + 1));
@@ -72,10 +86,17 @@ const YearCard: React.FC<{ year: number; months: MonthRecord[]; currentYear: num
 
     const lastMonth = Math.max(...present.map(monthOf));
     const note = year === currentYear ? `To ${monthName(lastMonth)} (month so far)` : present.length < 12 ? `${present.length} months of data` : 'Full year';
-    const facts = [
-        { label: 'Hottest', value: `${fmt(max(values(m => m.tempc_absolute_max)))}°` },
-        { label: 'Coldest', value: `${fmt(min(values(m => m.tempc_absolute_min)))}°` },
-        { label: 'Rainfall', value: `${fmt(sum(values(m => m.totalrainmm)), 0)} mm` },
+    const hottest = extremeMonth(present, m => m.tempc_absolute_max, (a, b) => a > b);
+    const coldest = extremeMonth(present, m => m.tempc_absolute_min, (a, b) => a < b);
+    const wettest = extremeMonth(present, m => m.rain_max_day_mm || undefined, (a, b) => a > b);
+    const facts: { label: string; value: string; when?: string }[] = [
+        { label: 'Hottest', value: `${fmt(max(values(m => m.tempc_absolute_max)))}°`, when: dayName(hottest?.tempc_absolute_max_day) },
+        { label: 'Coldest', value: `${fmt(min(values(m => m.tempc_absolute_min)))}°`, when: dayName(coldest?.tempc_absolute_min_day) },
+        {
+            label: 'Rainfall',
+            value: `${fmt(sum(values(m => m.totalrainmm)), 0)} mm`,
+            when: wettest?.rain_max_day && `Wettest ${dayName(wettest.rain_max_day)}, ${fmt(wettest.rain_max_day_mm, 0)} mm`,
+        },
         { label: 'Rainy days', value: fmt(sum(values(m => m.raindayscount)), 0) },
     ];
 
@@ -87,7 +108,13 @@ const YearCard: React.FC<{ year: number; months: MonthRecord[]; currentYear: num
                     <div className="muted" style={{ fontSize: 13 }}>{note}</div>
                 </div>
                 <dl className="year-card__facts">
-                    {facts.map(f => <div key={f.label}><dt>{f.label}</dt><dd className="num">{f.value}</dd></div>)}
+                    {facts.map(f => (
+                        <div key={f.label}>
+                            <dt>{f.label}</dt>
+                            <dd className="num">{f.value}</dd>
+                            {f.when && <dd className="year-card__when">{f.when}</dd>}
+                        </div>
+                    ))}
                 </dl>
             </div>
             <div className="year-card__chart">
@@ -104,7 +131,9 @@ const YearCard: React.FC<{ year: number; months: MonthRecord[]; currentYear: num
                     bars={{ name: 'Rainfall', color: '#7FB2F0', unit: ' mm', values: series(m => m.totalrainmm) }}
                     labels={Array.from({ length: 12 }, (_, i) => `${monthName(i + 1)} ${year}`)}
                     ticks={[0, 3, 6, 9, 11].map(i => ({ index: i, label: monthName(i + 1) }))}
-                    height={170}
+                    height={190}
+                    barShare={0.36}
+                    slotted
                     ariaLabel={`Monthly temperature and rainfall for ${year}`}
                 />
             </div>
@@ -130,7 +159,8 @@ const YearCard: React.FC<{ year: number; months: MonthRecord[]; currentYear: num
                                     {MONTHS.map(month => {
                                         const m = byMonth[month - 1];
                                         const v = m ? row.value(m) : undefined;
-                                        return <td key={month} style={v != null && row.style ? row.style(v) : undefined}>{v == null ? <span className="muted">–</span> : fmt(v, row.places)}</td>;
+                                        const day = m && v != null ? dayName(row.day?.(m)) : undefined;
+                                        return <td key={month} style={v != null && row.style ? row.style(v) : undefined} title={day}>{v == null ? <span className="muted">–</span> : fmt(v, row.places)}</td>;
                                     })}
                                     <td className="is-year" style={yearValue != null && row.style ? row.style(yearValue) : undefined}>
                                         {yearValue == null ? '–' : fmt(yearValue, row.places)}

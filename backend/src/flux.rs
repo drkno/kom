@@ -737,7 +737,44 @@ all_stats = join(
     method: "inner"
 )
 
-all_stats
+// The day of each month's record high and low, and its wettest day.
+hottest_days = daily_max
+|> filter(fn: (r) => r._field == "tempc")
+|> window(every: 1mo, location: tz)
+|> max()
+|> map(fn: (r) => ({{ _time: r._start, tempc_absolute_max_day: r._time }}))
+|> group(columns: ["_time"])
+
+coldest_days = daily_min
+|> filter(fn: (r) => r._field == "tempc")
+|> window(every: 1mo, location: tz)
+|> min()
+|> map(fn: (r) => ({{ _time: r._start, tempc_absolute_min_day: r._time }}))
+|> group(columns: ["_time"])
+
+wettest_days = rainy_days
+|> window(every: 1mo, location: tz)
+|> max()
+|> map(fn: (r) => ({{ _time: r._start, rain_max_day: r._time, rain_max_day_mm: r._value }}))
+|> group(columns: ["_time"])
+
+extreme_days = join(
+    tables: {{hot: hottest_days, cold: coldest_days}},
+    on: ["_time"],
+    method: "inner"
+)
+
+dated_extremes = join(
+    tables: {{temp: extreme_days, rain: wettest_days}},
+    on: ["_time"],
+    method: "inner"
+)
+
+join(
+    tables: {{stats: all_stats, days: dated_extremes}},
+    on: ["_time"],
+    method: "inner"
+)
   |> sort(columns: ["_time"])
   |> map(fn: (r) => ({{
       r with

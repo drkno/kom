@@ -424,6 +424,7 @@ h1, h2, h3, p, dl, dd, figure { margin: 0; }
 .year-card__facts { display: flex; flex-wrap: wrap; gap: 12px 32px; }
 .year-card__facts dt { font-size: 12px; color: var(--muted); }
 .year-card__facts dd { font-family: var(--font-display); font-size: 20px; margin-top: 2px; }
+.year-card__facts dd.year-card__when { font-family: inherit; font-size: 12px; color: var(--muted); margin-top: 0; }
 .year-card__chart { padding: 0 24px 12px; }
 .year-card .table-scroll { border-top: 1px solid var(--line); cursor: auto; }
 @media (max-width: 600px) { .year-card__head, .year-card__chart { padding-left: 16px; padding-right: 16px; } }

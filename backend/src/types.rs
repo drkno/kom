@@ -204,6 +204,17 @@ pub(crate) struct MonthRecordFlux {
     pub(crate) raindayscount: i64,
     pub(crate) uv_absolute: f64,
     pub(crate) uv_mean: f64,
+    /// The local day (its midnight) of the month's record high.
+    #[serde(default)]
+    pub(crate) tempc_absolute_max_day: Option<DateTime<FixedOffset>>,
+    /// The local day of the month's record low.
+    #[serde(default)]
+    pub(crate) tempc_absolute_min_day: Option<DateTime<FixedOffset>>,
+    /// The month's wettest local day and its rain.
+    #[serde(default)]
+    pub(crate) rain_max_day: Option<DateTime<FixedOffset>>,
+    #[serde(default)]
+    pub(crate) rain_max_day_mm: Option<f64>,
 }
 
 impl Default for HourRecordFlux {
@@ -354,6 +365,10 @@ impl Default for MonthRecordFlux {
             raindayscount: 0_i64,
             uv_absolute: 0_f64,
             uv_mean: 0_f64,
+            tempc_absolute_max_day: None,
+            tempc_absolute_min_day: None,
+            rain_max_day: None,
+            rain_max_day_mm: None,
         }
     }
 }
