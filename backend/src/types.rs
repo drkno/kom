@@ -258,24 +258,25 @@ impl Default for HourRecordWithDerivedTypes {
 
 impl From<HourRecordFlux> for HourRecordWithDerivedTypes {
     fn from(flux_record: HourRecordFlux) -> HourRecordWithDerivedTypes {
-        let mut new_record = HourRecordWithDerivedTypes::default();
-        new_record.time = flux_record.time;
-        new_record.tempc = flux_record.tempc;
-        new_record.tempinc = flux_record.tempinc;
-        new_record.humidity = flux_record.humidity;
-        new_record.humidityin = flux_record.humidityin;
-        new_record.windspeedkph = flux_record.windspeedkph;
-        new_record.windgustkph = flux_record.windgustkph;
-        new_record.windgustmeankph = flux_record.windgustmeankph;
-        new_record.winddir = flux_record.winddir;
-        new_record.rainratemm = flux_record.rainratemm;
-        new_record.totalrainmm = flux_record.rainmm;
-        new_record.uv = flux_record.uv;
-        new_record.solarradiation = flux_record.solarradiation;
-        new_record.tempcmax = flux_record.tempcmax;
-        new_record.tempcmin = flux_record.tempcmin;
-        new_record.uvmax = flux_record.uvmax;
-        new_record
+        HourRecordWithDerivedTypes {
+            time: flux_record.time,
+            tempc: flux_record.tempc,
+            tempinc: flux_record.tempinc,
+            humidity: flux_record.humidity,
+            humidityin: flux_record.humidityin,
+            windspeedkph: flux_record.windspeedkph,
+            windgustkph: flux_record.windgustkph,
+            windgustmeankph: flux_record.windgustmeankph,
+            winddir: flux_record.winddir,
+            rainratemm: flux_record.rainratemm,
+            totalrainmm: flux_record.rainmm,
+            uv: flux_record.uv,
+            solarradiation: flux_record.solarradiation,
+            tempcmax: flux_record.tempcmax,
+            tempcmin: flux_record.tempcmin,
+            uvmax: flux_record.uvmax,
+            ..HourRecordWithDerivedTypes::default()
+        }
     }
 }
 
