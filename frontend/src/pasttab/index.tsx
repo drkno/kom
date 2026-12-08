@@ -10,8 +10,9 @@ import Loading from '../common/Loading.tsx';
 import { DayIcon } from '../common/Icons.tsx';
 import { fmt, monthName, shortDate, toZoned, windName, zone } from '../util/weather.tsx';
 
-// Must match MAX_PAST_RANGE in backend/src/main.rs.
-const MAX_DAYS = 92;
+// Must match MAX_PAST_RANGE in backend/src/main.rs (11 × 366 days).
+const MAX_YEARS = 11;
+const MAX_DAYS = MAX_YEARS * 366;
 const PRESETS = ['24 h', '3 days', '7 days', '30 days', 'Custom'] as const;
 type Preset = typeof PRESETS[number];
 const PRESET_HOURS: Record<Exclude<Preset, 'Custom'>, number> = { '24 h': 24, '3 days': 72, '7 days': 168, '30 days': 720 };
@@ -111,7 +112,7 @@ const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
         : Temporal.Instant.compare(draftStart, draftEnd) >= 0
             ? 'The start must be before the end'
             : Temporal.Instant.compare(draftEnd, draftStart.add({ hours: MAX_DAYS * 24 })) > 0
-                ? `Pick ${MAX_DAYS} days or fewer`
+                ? `Pick ${MAX_YEARS} years or fewer`
                 : null;
 
     const choosePreset = (next: Preset) => {

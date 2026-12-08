@@ -107,8 +107,9 @@ struct Config {
     radar_name: String,
 }
 
-/// Longest range `/api/past` will query (hourly rows).
-const MAX_PAST_RANGE: TimeDelta = TimeDelta::days(92);
+/// Longest range `/api/past` will query (hourly rows): years, so all of a
+/// station's history can be shown. Only a guard against absurd requests.
+const MAX_PAST_RANGE: TimeDelta = TimeDelta::days(11 * 366);
 /// Longest range `/api/monthly` will query (monthly aggregates).
 const MAX_MONTHLY_RANGE: TimeDelta = TimeDelta::days(11 * 366);
 /// How long a `/api/monthly` result is reused before re-querying Influx.
@@ -1090,9 +1091,17 @@ mod tests {
             )
             .is_err()
         );
+        // Years of history are fine; centuries are not.
         assert!(
             parse_range(
-                &range("2026-01-01T00:00:00Z", "2026-12-01T00:00:00Z"),
+                &range("2024-01-01T00:00:00Z", "2026-12-01T00:00:00Z"),
+                MAX_PAST_RANGE
+            )
+            .is_ok()
+        );
+        assert!(
+            parse_range(
+                &range("1900-01-01T00:00:00Z", "2026-12-01T00:00:00Z"),
                 MAX_PAST_RANGE
             )
             .is_err()
