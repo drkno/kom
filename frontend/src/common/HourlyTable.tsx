@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { Temporal } from 'temporal-polyfill';
 import type { HourRecord } from '../api';
 import { indoorLabel, useIndoorSources, type IndoorSource } from '../api/indoor.tsx';
 import { dewPoint } from '../util';
