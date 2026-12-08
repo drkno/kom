@@ -336,6 +336,10 @@ h1, h2, h3, p, dl, dd, figure { margin: 0; }
 .lane { border-top: 1px solid var(--line); padding: 12px 0 8px; }
 .lane__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; margin-bottom: 6px; }
 .lane__name { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
+.lane__toggle { display: inline-flex; align-items: center; gap: 8px; font-weight: inherit; border-radius: 4px; }
+.lane__chevron { color: var(--muted); opacity: .45; transition: opacity .15s, transform .15s; }
+.lane__toggle:hover .lane__chevron, .lane__toggle:focus-visible .lane__chevron { opacity: 1; }
+.lane__toggle[aria-expanded='true'] .lane__chevron { transform: rotate(180deg); }
 .lane__swatch { width: 10px; height: 10px; border-radius: 3px; }
 .lane__legend { font-size: 12px; color: var(--muted); }
 .lane__right { display: flex; align-items: center; gap: 12px; margin-left: auto; }

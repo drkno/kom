@@ -3,7 +3,7 @@ import { Temporal } from 'temporal-polyfill';
 import { loadPastDataForRange, useOptionalPast, type TodayData } from '../api';
 import { floorHour, floorMinutes, nightBands, slotTime } from '../api/series.tsx';
 import ConditionCards from './ConditionCards.tsx';
-import MetricLanes from '../common/MetricLanes.tsx';
+import MetricLanes, { type LaneSizes } from '../common/MetricLanes.tsx';
 import HourlyTable from '../common/HourlyTable.tsx';
 import Segmented from '../common/Segmented.tsx';
 import Loading from '../common/Loading.tsx';
@@ -40,6 +40,7 @@ const TodayTab: React.FC<{ today: TodayData; now: Temporal.Instant }> = ({ today
     const [view, setView] = useState<'Chart' | 'Table'>('Chart');
     const [compareWith, setCompareWith] = useState<CompareWith>('none');
     const [picked, setPicked] = useState(() => Temporal.Now.plainDateISO(zone).subtract({ days: 2 }));
+    const [sizes, setSizes] = useState<LaneSizes>({});
 
     // The last 24 hours in STEP-minute windows, the final slot being the
     // unfinished one up to `now`; moves forward as the page refreshes.
@@ -60,6 +61,9 @@ const TodayTab: React.FC<{ today: TodayData; now: Temporal.Instant }> = ({ today
     );
 
     const records = past.loading ? [] : past.value;
+    // Rain gets the tall chart whenever any fell in the window, following the
+    // refreshes until the viewer sizes it themselves.
+    const rained = records.some(r => (r.totalrainmm ?? 0) > 0);
     const labels = Array.from({ length: SLOTS }, (_, i) => {
         if (i === SLOTS - 1) return 'Now';
         const t = slotTime(span.start, i, STEP);
@@ -105,6 +109,9 @@ const TodayTab: React.FC<{ today: TodayData; now: Temporal.Instant }> = ({ today
                         summary="now"
                         comparison={comparing ? { records: comparison.value, start: comparisonStart, label: compareLabel, phrase: compareWith === 'date' ? shortDate(picked) : undefined, loading: comparison.loading } : null}
                         headline={{ rain: `${fmt(today.totalrainmm ?? 0)} mm today` }}
+                        sizes={sizes}
+                        onSizesChange={setSizes}
+                        autoSizes={{ rain: rained }}
                     />
                 ) : hourly.value ? (
                     <HourlyTable records={hourly.value} highlightLast title="Hourly · drag or scroll sideways" />

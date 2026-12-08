@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Temporal } from 'temporal-polyfill';
 import { loadPastDataForRange, useOptionalPast, type HourRecord } from '../api';
 import { floorHour, floorMinutes, nightBands, slotsUntil, slotTime } from '../api/series.tsx';
-import MetricLanes from '../common/MetricLanes.tsx';
+import MetricLanes, { type LaneSizes } from '../common/MetricLanes.tsx';
 import CompareControl from '../common/CompareControl.tsx';
 import HourlyTable from '../common/HourlyTable.tsx';
 import Segmented from '../common/Segmented.tsx';
@@ -113,6 +113,7 @@ const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
     const range = preset === 'Custom' ? custom : presetRange(preset, now);
     const [draft, setDraft] = useState(() => ({ start: toInput(range.start), end: toInput(range.end) }));
     const [view, setView] = useState<'Chart' | 'Table'>('Chart');
+    const [sizes, setSizes] = useState<LaneSizes>({});
     const [compareWith, setCompareWith] = useState<CompareWith>('none');
     const [picked, setPicked] = useState(() => Temporal.Now.plainDateISO(zone).subtract({ days: 7 }));
 
@@ -288,6 +289,8 @@ const PastTab: React.FC<{ now: Temporal.Instant }> = ({ now }) => {
                                 ticks={ticks}
                                 nights={nightBands(records, start, slots, step)}
                                 summary="range"
+                                sizes={sizes}
+                                onSizesChange={setSizes}
                                 comparison={comparing ? { records: comparison.value, start: shift(start), label: compareLabel, phrase: compareWith === 'date' ? `the period from ${shortDate(picked)}` : undefined, loading: comparison.loading } : null}
                             />
                         ) : step === 60 || hourly.value ? (

@@ -9,8 +9,12 @@ import { fmt, windName } from '../util/weather.tsx';
 /** Outages this long or shorter are drawn through rather than as gaps; at
  * an hour a slot, no gap is short enough. */
 const BRIDGE_MINUTES = 30;
+const TALL = 190;
+const SHORT = 64;
 
 export type MetricKey = 'temp' | 'rain' | 'wind' | 'humidity' | 'uv' | 'solar';
+/** Which lanes are drawn tall; a missing key falls back to the next default. */
+export type LaneSizes = Partial<Record<MetricKey, boolean>>;
 
 export interface Comparison {
     records: HourRecord[] | null;
@@ -37,6 +41,11 @@ interface Props {
     comparison: Comparison | null;
     /** Overrides for the value shown on a lane's right, e.g. today's rain total. */
     headline?: Partial<Record<MetricKey, string>>;
+    /** Sizes the viewer picked; these win over everything else. */
+    sizes: LaneSizes;
+    onSizesChange: React.Dispatch<React.SetStateAction<LaneSizes>>;
+    /** Sizes the data calls for, e.g. rain tall once it has rained. */
+    autoSizes?: LaneSizes;
 }
 
 interface Metric {
@@ -47,7 +56,7 @@ interface Metric {
     color: string;
     unit: string;
     places: number;
-    height: number;
+    tall?: boolean;
     zeroBase?: boolean;
     legend?: string;
     main: (r: HourRecord) => number | undefined;
@@ -70,7 +79,7 @@ const indoorLines = (
 
 const METRICS: Metric[] = [
     {
-        key: 'temp', label: 'Temperature', mainName: 'Outside', color: 'var(--c-temp)', unit: '°', places: 1, height: 190,
+        key: 'temp', label: 'Temperature', mainName: 'Outside', color: 'var(--c-temp)', unit: '°', places: 1, tall: true,
         legend: 'Outside · feels like (dashed) · inside (dashed)',
         main: r => r.tempc,
         extras: (sources, slot) => [
@@ -79,7 +88,7 @@ const METRICS: Metric[] = [
         ],
     },
     {
-        key: 'rain', label: 'Rain', mainName: 'Rain', color: 'var(--c-rain)', unit: ' mm', places: 1, height: 64, zeroBase: true,
+        key: 'rain', label: 'Rain', mainName: 'Rain', color: 'var(--c-rain)', unit: ' mm', places: 1, zeroBase: true,
         // A downpour's peak rate dwarfs the hour's total, so it has its own scale.
         legend: 'Rain · peak rate (dashed, left scale)',
         main: r => r.totalrainmm,
@@ -90,7 +99,7 @@ const METRICS: Metric[] = [
     {
         // Gusts, not the mean speed, are what wind feels like: on a gusty
         // day the speed keeps dropping back towards calm between them.
-        key: 'wind', label: 'Wind', mainName: 'Typical gust', color: 'var(--c-wind)', unit: ' kph', places: 0, height: 64, zeroBase: true,
+        key: 'wind', label: 'Wind', mainName: 'Typical gust', color: 'var(--c-wind)', unit: ' kph', places: 0, zeroBase: true,
         legend: 'Typical gust · speed (dotted) · peak gust (dashed)',
         main: r => r.windgustmeankph,
         extras: (_sources, slot) => [
@@ -99,17 +108,17 @@ const METRICS: Metric[] = [
         ],
     },
     {
-        key: 'humidity', label: 'Humidity', mainName: 'Outside', color: 'var(--c-humidity)', unit: '%', places: 0, height: 64,
+        key: 'humidity', label: 'Humidity', mainName: 'Outside', color: 'var(--c-humidity)', unit: '%', places: 0,
         legend: 'Outside · inside (dashed)',
         main: r => r.humidity,
         extras: (sources, slot) => indoorLines(sources, slot, s => s.hourly.humidity, '%', 0),
     },
-    { key: 'uv', label: 'UV index', mainName: 'UV index', color: 'var(--c-uv)', unit: '', places: 0, height: 64, zeroBase: true, main: r => r.uv },
-    { key: 'solar', label: 'Solar', mainName: 'Solar', color: 'var(--c-solar)', unit: ' W/m²', places: 0, height: 64, zeroBase: true, main: r => r.solarradiation },
+    { key: 'uv', label: 'UV index', mainName: 'UV index', color: 'var(--c-uv)', unit: '', places: 0, zeroBase: true, main: r => r.uv },
+    { key: 'solar', label: 'Solar', mainName: 'Solar', color: 'var(--c-solar)', unit: ' W/m²', places: 0, zeroBase: true, main: r => r.solarradiation },
 ];
 
 const MetricLanes: React.FC<Props> = ({
-    records, start, step = 60, labels, ticks, nights, nowFrac, summary, comparison, headline = {},
+    records, start, step = 60, labels, ticks, nights, nowFrac, summary, comparison, headline = {}, sizes, onSizesChange, autoSizes = {},
 }) => {
     const sources = useIndoorSources();
     const slots = labels.length;
@@ -167,11 +176,27 @@ const MetricLanes: React.FC<Props> = ({
                     }
                 }
 
+                const tall = sizes[metric.key] ?? autoSizes[metric.key] ?? metric.tall ?? false;
+
                 return (
                     <section key={metric.key} className="lane" aria-label={metric.label}>
                         <div className="lane__head">
                             <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 14px' }}>
-                                <h3 className="lane__name"><span className="lane__swatch" style={{ background: metric.color }} />{metric.label}</h3>
+                                <h3 className="lane__name">
+                                    <button
+                                        type="button"
+                                        className="lane__toggle"
+                                        aria-expanded={tall}
+                                        title={tall ? 'Make this chart shorter' : 'Make this chart taller'}
+                                        onClick={() => onSizesChange(current => ({ ...current, [metric.key]: !tall }))}
+                                    >
+                                        <span className="lane__swatch" style={{ background: metric.color }} />
+                                        {metric.label}
+                                        <svg className="lane__chevron" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                                            <path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                                        </svg>
+                                    </button>
+                                </h3>
                                 {metric.legend && <span className="lane__legend">{metric.legend}</span>}
                             </div>
                             <div className="lane__right">
@@ -185,7 +210,7 @@ const MetricLanes: React.FC<Props> = ({
                             ticks={index === 0 || index === METRICS.length - 1 ? ticks : undefined}
                             nights={nights}
                             nowFrac={nowFrac}
-                            height={metric.height}
+                            height={tall ? TALL : SHORT}
                             zeroBase={metric.zeroBase}
                             ariaLabel={`${metric.label} chart`}
                             bridge={Math.floor(BRIDGE_MINUTES / step)}
