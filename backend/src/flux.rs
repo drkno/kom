@@ -279,8 +279,12 @@ fn field_filter(fields: &[&str]) -> String {
         .join(" or ")
 }
 
-/// The latest reading of each [`LATEST_FIELDS`] field in the day before
-/// `end`, per series. Reduced in storage.
+/// How long a reading still counts as current. After this long without one,
+/// there are no current conditions.
+pub(crate) const CURRENT_FOR: TimeDelta = TimeDelta::hours(12);
+
+/// The latest reading of each [`LATEST_FIELDS`] field in the
+/// [`CURRENT_FOR`] before `end`, per series. Reduced in storage.
 fn build_latest_flux(bucket: &str, location: &LocationFilter, end: DateTime<Utc>) -> String {
     format!(
         r#"from(bucket: "{bucket}")
@@ -290,7 +294,7 @@ fn build_latest_flux(bucket: &str, location: &LocationFilter, end: DateTime<Utc>
 |> last()
 |> keep(columns: ["_time", "_field", "_value"])
 "#,
-        flux_time(end - TimeDelta::days(1)),
+        flux_time(end - CURRENT_FOR),
         flux_time(end),
         location.flux(),
         field_filter(&LATEST_FIELDS),
@@ -340,7 +344,7 @@ impl Bearing {
 }
 
 /// Current conditions as of `end`: the latest reading of each field in the
-/// last day, except wind, which is the mean speed, strongest gust and
+/// last [`CURRENT_FOR`], except wind, which is the mean speed, strongest gust and
 /// vector-mean direction over the last [`CURRENT_WINDOW_MINUTES`]. A field
 /// with no reading is None.
 pub(crate) async fn query_current(
