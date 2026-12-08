@@ -35,6 +35,8 @@ export interface HourRecord {
   tempcmin?: number;
   /** Highest UV index reading in the hour. */
   uvmax?: number;
+  /** Highest rain rate reading in the hour. */
+  peakrainratemm?: number;
   /** Extra rooms by name; absent when there are none. */
   rooms?: Record<string, RoomReading>;
 }

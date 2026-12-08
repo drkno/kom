@@ -10,6 +10,9 @@ export interface ChartLine {
     dash?: string;
     width?: number;
     area?: boolean;
+    /** Plot against a second scale, labelled on the left, for a unit the
+     * other lines don't share. */
+    ownScale?: boolean;
 }
 
 export interface ChartBars {
@@ -66,22 +69,31 @@ const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], 
     const X = useCallback((i: number) => (i / last) * W, [last]);
 
     const geometry = useMemo(() => {
-        const all = lines.flatMap(line => line.values.filter((v): v is number => v != null));
-        let lo = all.length ? Math.min(...all) : 0;
-        let hi = all.length ? Math.max(...all) : 1;
-        if (zeroBase) lo = Math.min(0, lo);
-        if (hi === lo) hi = lo + 1;
-        const pad = (hi - lo) * 0.12;
-        if (!zeroBase) lo -= pad;
-        hi += pad;
         const top = 10;
         const bottom = bars ? height * 0.3 : 8;
-        const Y = (v: number) => height - bottom - ((v - lo) / (hi - lo)) * (height - bottom - top);
+        const scaleFor = (group: ChartLine[]) => {
+            const all = group.flatMap(line => line.values.filter((v): v is number => v != null));
+            let lo = all.length ? Math.min(...all) : 0;
+            let hi = all.length ? Math.max(...all) : 1;
+            if (zeroBase) lo = Math.min(0, lo);
+            if (hi === lo) hi = lo + 1;
+            const pad = (hi - lo) * 0.12;
+            if (!zeroBase) lo -= pad;
+            hi += pad;
+            return { lo, hi, Y: (v: number) => height - bottom - ((v - lo) / (hi - lo)) * (height - bottom - top) };
+        };
+        const own = lines.filter(line => line.ownScale);
+        const shared = scaleFor(lines.filter(line => !line.ownScale));
+        const second = own.length ? scaleFor(own) : null;
+        const yOf = (line: ChartLine) => (line.ownScale && second ? second : shared).Y;
 
-        const paths = lines.map(line => segments(line.values).map(seg => ({
-            line: seg.map(p => `${X(p.index).toFixed(1)},${Y(p.value).toFixed(1)}`).join(' '),
-            area: `${X(seg[0].index).toFixed(1)},${height} ${seg.map(p => `${X(p.index).toFixed(1)},${Y(p.value).toFixed(1)}`).join(' ')} ${X(seg[seg.length - 1].index).toFixed(1)},${height}`,
-        })));
+        const paths = lines.map(line => {
+            const Y = yOf(line);
+            return segments(line.values).map(seg => ({
+                line: seg.map(p => `${X(p.index).toFixed(1)},${Y(p.value).toFixed(1)}`).join(' '),
+                area: `${X(seg[0].index).toFixed(1)},${height} ${seg.map(p => `${X(p.index).toFixed(1)},${Y(p.value).toFixed(1)}`).join(' ')} ${X(seg[seg.length - 1].index).toFixed(1)},${height}`,
+            }));
+        });
 
         let barRects: { x: number; y: number; w: number; h: number }[] = [];
         if (bars) {
@@ -93,13 +105,22 @@ const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], 
                 return [{ x: X(i) - barWidth / 2, y: height - h, w: barWidth, h }];
             });
         }
-        const span = hi - lo;
-        const places = span > 30 ? 0 : 1;
-        const yLabels = [0.25, 0.75].map(f => ({
-            top: ((top + (height - bottom - top) * f) / height) * 100,
-            text: fmtValue(hi - span * f, places) + (lines[0]?.unit.trim() === '°' ? '°' : ''),
-        }));
-        return { Y, paths, barRects, yLabels, grid: [0.25, 0.5, 0.75].map(f => top + (height - bottom - top) * f) };
+        // With two scales, each label names its unit so they can't be confused.
+        const labelsFor = ({ lo, hi }: { lo: number; hi: number }, unit: string, left: boolean) => {
+            const span = hi - lo;
+            const places = span > 30 ? 0 : 1;
+            const suffix = second ? unit : unit.trim() === '°' ? '°' : '';
+            return [0.25, 0.75].map(f => ({
+                top: ((top + (height - bottom - top) * f) / height) * 100,
+                text: fmtValue(hi - span * f, places) + suffix,
+                left,
+            }));
+        };
+        const yLabels = [
+            ...labelsFor(shared, lines.find(line => !line.ownScale)?.unit ?? '', false),
+            ...(second ? labelsFor(second, own[0].unit, true) : []),
+        ];
+        return { yOf, paths, barRects, yLabels, grid: [0.25, 0.5, 0.75].map(f => top + (height - bottom - top) * f) };
     }, [lines, bars, height, zeroBase, X, last]);
 
     const lastIndexWithData = useMemo(() => {
@@ -173,7 +194,7 @@ const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], 
                     )))}
                 </svg>
                 {geometry.yLabels.map((label, i) => (
-                    <div key={i} className="chart__ylabel" style={{ top: `${label.top}%` }}>{label.text}</div>
+                    <div key={i} className={label.left ? 'chart__ylabel chart__ylabel--left' : 'chart__ylabel'} style={{ top: `${label.top}%` }}>{label.text}</div>
                 ))}
                 {nowFrac != null && nowFrac >= 0 && nowFrac < 1 && <div className="chart__now" style={{ left: `${nowFrac * 100}%` }} />}
                 {hover != null && (
@@ -185,7 +206,7 @@ const HoverChart: React.FC<Props> = ({ lines, bars, labels, ticks, nights = [], 
                                 className="chart__dot"
                                 style={{
                                     left: `${hoverX}%`,
-                                    top: `${(geometry.Y(l.values[hover] as number) / height) * 100}%`,
+                                    top: `${(geometry.yOf(l)(l.values[hover] as number) / height) * 100}%`,
                                     background: l.color,
                                     boxShadow: `0 0 0 1px ${l.color}`,
                                 }}

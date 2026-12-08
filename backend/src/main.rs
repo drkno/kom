@@ -916,6 +916,7 @@ mod tests {
             tempincmax: None,
             tempincmin: None,
             uvmax: Some(2.0),
+            peakrainratemm: None,
         }
     }
 

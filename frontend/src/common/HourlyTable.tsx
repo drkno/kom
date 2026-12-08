@@ -27,6 +27,7 @@ const rowsFor = (sources: IndoorSource[]): Row[] => [
         ...(source.hourly.feels ? [{ group: 'Indoor' as const, label: `${indoorLabel(source, sources)} feels °C`, cell: (r: HourRecord) => num(source.hourly.feels!(r)) }] : []),
     ]),
     { group: 'Rain', label: 'Rain mm', cell: r => <span style={(r.totalrainmm ?? 0) > 0 ? { color: 'var(--rain-fg)', fontWeight: 600 } : undefined}>{num(r.totalrainmm)}</span> },
+    { group: 'Rain', label: 'Peak rate mm/h', cell: r => num(r.peakrainratemm) },
     { group: 'Wind', label: 'Direction', cell: r => <span className="wind-cell"><WindArrow direction={r.winddir} />{windName(r.winddir)}</span> },
     { group: 'Wind', label: 'Wind kph', cell: r => num(r.windspeedkph, 0) },
     { group: 'Wind', label: 'Typical gust kph', cell: r => num(r.windgustmeankph, 0) },

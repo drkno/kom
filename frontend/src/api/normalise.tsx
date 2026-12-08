@@ -42,6 +42,7 @@ export const normaliseHourRecord = (hourRecord: HourRecord): HourRecord => {
         tempcmax: round(1, hourRecord.tempcmax),
         tempcmin: round(1, hourRecord.tempcmin),
         uvmax: round(1, hourRecord.uvmax),
+        peakrainratemm: round(2, hourRecord.peakrainratemm),
         rooms: mapRooms(hourRecord.rooms, (room): RoomReading => ({
             tempc: round(1, room.tempc),
             humidity: round(0, room.humidity),

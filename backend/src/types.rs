@@ -106,6 +106,8 @@ pub(crate) struct HourRecordFlux {
     pub(crate) tempincmin: Option<f64>,
     #[serde(default)]
     pub(crate) uvmax: Option<f64>,
+    #[serde(default)]
+    pub(crate) peakrainratemm: Option<f64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -134,6 +136,9 @@ pub(crate) struct HourRecordWithDerivedTypes {
     /// Highest UV index reading in the hour.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) uvmax: Option<f64>,
+    /// Highest rain rate reading in the hour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) peakrainratemm: Option<f64>,
     /// Extra indoor rooms by name; empty when there are none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) rooms: BTreeMap<String, RoomReading>,
@@ -224,6 +229,7 @@ impl Default for HourRecordFlux {
             tempincmax: None,
             tempincmin: None,
             uvmax: None,
+            peakrainratemm: None,
         }
     }
 }
@@ -251,6 +257,7 @@ impl Default for HourRecordWithDerivedTypes {
             tempcmax: None,
             tempcmin: None,
             uvmax: None,
+            peakrainratemm: None,
             rooms: BTreeMap::new(),
         }
     }
@@ -275,6 +282,7 @@ impl From<HourRecordFlux> for HourRecordWithDerivedTypes {
             tempcmax: flux_record.tempcmax,
             tempcmin: flux_record.tempcmin,
             uvmax: flux_record.uvmax,
+            peakrainratemm: flux_record.peakrainratemm,
             ..HourRecordWithDerivedTypes::default()
         }
     }

@@ -72,7 +72,15 @@ const METRICS: Metric[] = [
             ...indoorLines(sources, slot, s => s.hourly.temp, '°', 1),
         ],
     },
-    { key: 'rain', label: 'Rain', mainName: 'Rain', color: 'var(--c-rain)', unit: ' mm', places: 1, height: 64, zeroBase: true, main: r => r.totalrainmm },
+    {
+        key: 'rain', label: 'Rain', mainName: 'Rain', color: 'var(--c-rain)', unit: ' mm', places: 1, height: 64, zeroBase: true,
+        // A downpour's peak rate dwarfs the hour's total, so it has its own scale.
+        legend: 'Rain · peak rate (dashed, left scale)',
+        main: r => r.totalrainmm,
+        extras: (_sources, slot) => [
+            { name: 'Peak rate', color: 'var(--c-rain)', unit: ' mm/h', places: 1, values: slot(r => r.peakrainratemm), dash: '3 3', width: 1.5, ownScale: true },
+        ],
+    },
     {
         // Gusts, not the mean speed, are what wind feels like: on a gusty
         // day the speed keeps dropping back towards calm between them.

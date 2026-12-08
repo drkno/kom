@@ -461,8 +461,9 @@ pub(crate) fn build_range_flux(
     // An hour's peak gust is its strongest one.
     let gusts = hourly(&["windgustkph"], "max", "max");
     // Each hour's extremes, so daily highs, lows and peak UV are real
-    // readings rather than the highest hourly average.
-    let highs = hourly(&["tempc", "tempinc", "uv"], "max", "max");
+    // readings rather than the highest hourly average. The peak rain rate
+    // tells a downpour from drizzle; the mean only repeats the hour's rain.
+    let highs = hourly(&["tempc", "tempinc", "uv", "rainratemm"], "max", "max");
     let lows = hourly(&["tempc", "tempinc"], "min", "min");
     // `rainmm` is the rain since the previous reading (see
     // kom::ingest::rain), so an hour's rain is its sum.
@@ -568,6 +569,7 @@ pub(crate) fn assemble_hours(
             tempincmax: get("tempinc", "max"),
             tempincmin: get("tempinc", "min"),
             uvmax: get("uv", "max"),
+            peakrainratemm: get("rainratemm", "max"),
         };
         if time > start {
             records.push(record);
@@ -765,6 +767,9 @@ mod tests {
             row("2026-12-07T02:00:00Z", "tempc", "mean", 22.0),
             row("2026-12-07T02:00:00Z", "rainmm", "sum", 0.4),
             row("2026-12-07T02:00:00Z", "rainmm", "sum", 0.1),
+            row("2026-12-07T02:00:00Z", "rainratemm", "max", 18.0),
+            row("2026-12-07T02:00:00Z", "rainratemm", "max", 24.0),
+            row("2026-12-07T02:00:00Z", "rainratemm", "mean", 0.5),
             row("2026-12-07T03:00:00Z", "rainmm", "sum", 0.2),
             row(
                 "2026-12-07T00:00:00Z",
@@ -810,6 +815,9 @@ mod tests {
         assert_eq!(two.windgustmeankph, 12.0, "typical gust, not the peak");
         assert_eq!(two.rainmm, 0.0, "rain isn't carried");
         assert_eq!(two.tempcmax, None, "extremes aren't carried");
+        assert_eq!(two.peakrainratemm, None, "extremes aren't carried");
+        assert_eq!(three.peakrainratemm, Some(24.0), "hardest of both series");
+        assert_eq!(three.rainratemm, 0.5, "mean kept for current conditions");
         assert!((two.winddir - 90.0).abs() < 1e-9, "carried");
         assert_eq!(three.tempc, 22.0);
         assert!((three.rainmm - 0.5).abs() < 1e-9, "both series' rain");
