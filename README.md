@@ -164,6 +164,35 @@ from(bucket: "weather")
 |> to(bucket: "weather")
 ```
 
+### Wind direction from before `winddir_east`
+
+Wind direction wraps around (359° and 1° are both north), so KOM averages it
+as a unit vector: `kom-ingest` writes `winddir_east` and `winddir_north` (the
+sine and cosine of `winddir`) with each reading, which InfluxDB averages
+for each hour. Readings from before it did have neither, so their hours have
+no direction of their own (they show the last known one, or north) until
+they're filled in. Do it the same way as the rain: after the new `kom-ingest`
+has written its first `winddir_east`, back up the bucket and run this with a
+token that can read and write it, setting `stop` to the time of that first
+`winddir_east` (writing a reading's components again is harmless: they are
+replaced with the same values):
+
+```flux
+import "math"
+
+winddir = from(bucket: "weather")
+|> range(start: 0, stop: 2026-12-08T00:00:00Z)
+|> filter(fn: (r) => r._measurement == "weather" and r._field == "winddir")
+
+winddir
+|> map(fn: (r) => ({r with _field: "winddir_east", _value: math.sin(x: r._value * math.pi / 180.0)}))
+|> to(bucket: "weather")
+
+winddir
+|> map(fn: (r) => ({r with _field: "winddir_north", _value: math.cos(x: r._value * math.pi / 180.0)}))
+|> to(bucket: "weather")
+```
+
 ### Security notes
 
 - **Use separate, least-privilege InfluxDB tokens.** Give `kom-ingest` a token

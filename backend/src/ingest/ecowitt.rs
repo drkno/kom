@@ -9,7 +9,10 @@
 //! converted (to °C, mm and kPa).
 //!
 //! Each upload with a running rain total (`totalrainmm`) also gets `rainmm`,
-//! the rain since the previous upload (see [`super::rain`]).
+//! the rain since the previous upload (see [`super::rain`]), and each with a
+//! wind direction gets it as a unit vector, `winddir_east` and
+//! `winddir_north`, which InfluxDB can average (a mean of 350° and 10° must
+//! be 0°, not 180°).
 
 use super::config::EcowittConfig;
 use super::line::{FieldValue, Point, now_ns};
@@ -108,6 +111,16 @@ pub fn to_point(
         count += 1;
         let (name, converted) = convert(key, raw);
         point = point.float(&name, converted);
+    }
+    let direction = point.fields().iter().find_map(|(name, value)| match value {
+        FieldValue::Float(v) if name == "winddir" => Some(*v),
+        _ => None,
+    });
+    if let Some(degrees) = direction {
+        let (east, north) = degrees.to_radians().sin_cos();
+        point = point
+            .float("winddir_east", east)
+            .float("winddir_north", north);
     }
     point.has_fields().then_some(point)
 }
@@ -305,6 +318,9 @@ mod tests {
         assert!((field(&point, "windspeedkph") - 5.375).abs() < 1e-3);
         assert!((field(&point, "baromrelhpa") - 998.41).abs() < 0.01);
         assert_eq!(field(&point, "humidity"), 64.0);
+        // winddir=147: south-east, so east and south.
+        assert!((field(&point, "winddir_east") - 147f64.to_radians().sin()).abs() < 1e-12);
+        assert!(field(&point, "winddir_north") < 0.0);
     }
 
     #[test]

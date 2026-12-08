@@ -450,6 +450,10 @@ pub(crate) fn build_range_flux(
             "rainratemm",
             "uv",
             "solarradiation",
+            // Directions wrap around (350° and 10° average to 0°, not 180°),
+            // so they are averaged as unit vectors, which kom-ingest writes.
+            "winddir_east",
+            "winddir_north",
         ],
         "mean",
         "mean",
@@ -476,9 +480,7 @@ pub(crate) fn build_range_flux(
     )
 }
 
-/// Hourly records from `start` to `end` (see [`assemble_hours`]). Wind
-/// direction needs every reading, which is averaged here rather than in
-/// Flux: Flux handles each reading far more slowly.
+/// Hourly records from `start` to `end` (see [`assemble_hours`]).
 pub(crate) async fn query_hours(
     state: &Arc<ServerState>,
     location: &LocationFilter,
@@ -486,37 +488,21 @@ pub(crate) async fn query_hours(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Result<Vec<HourRecordFlux>, ApiError> {
-    let stats = build_range_flux(&state.bucket, location, tz, start, end);
-    let directions = build_readings_flux(
-        &state.bucket,
-        location,
-        &["winddir"],
-        start - FILL_LOOKBACK,
-        end,
-    );
-    let (stats, directions): (Vec<FieldValueFlux>, Vec<FieldValueFlux>) =
-        tokio::try_join!(state.client.query(&stats), state.client.query(&directions))?;
-    Ok(assemble_hours(stats, directions, tz, start, end))
+    let flux = build_range_flux(&state.bucket, location, tz, start, end);
+    let stats: Vec<FieldValueFlux> = state.client.query(&flux).await?;
+    Ok(assemble_hours(stats, start, end))
 }
 
-/// The start of the local hour (in `tz`) that `t` falls in.
-fn hour_start(tz: &Zone, t: DateTime<Utc>) -> i64 {
-    let offset = i64::from(tz.offset_seconds(t));
-    let local = t.timestamp() + offset;
-    local - local.rem_euclid(3600) - offset
-}
-
-/// Puts each hour's statistics (`stats`, stamped with the hour's start) and
-/// the vector mean of its wind `directions` together into records, stamped
-/// with the end of the hour (or `end`, for the unfinished one). Only hours
+/// Puts each hour's statistics (`stats`, stamped with the hour's start)
+/// together into records, stamped with the end of the hour (or `end`, for
+/// the unfinished one). Wind direction is the direction of the hour's mean
+/// unit vector (`winddir_east`, `winddir_north`). Only hours
 /// ending after `start` are kept: earlier ones only seed the fills. Several
 /// series' values for one hour are combined. An hour missing a reading takes
 /// the last one before it (or 0, with none); rain and the hour's extremes are
 /// never carried over.
 pub(crate) fn assemble_hours(
     stats: Vec<FieldValueFlux>,
-    directions: Vec<FieldValueFlux>,
-    tz: &Zone,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Vec<HourRecordFlux> {
@@ -525,16 +511,11 @@ pub(crate) fn assemble_hours(
         value: f64,
         count: u32,
     }
-    #[derive(Default)]
-    struct Hour {
-        stats: HashMap<(String, String), Merged>,
-        bearing: Option<Bearing>,
-    }
-    let mut hours: BTreeMap<i64, Hour> = BTreeMap::new();
+    let mut hours: BTreeMap<i64, HashMap<(String, String), Merged>> = BTreeMap::new();
     for row in stats {
-        let hour = hours.entry(row.time.timestamp()).or_default();
-        let merged = hour
-            .stats
+        let merged = hours
+            .entry(row.time.timestamp())
+            .or_default()
             .entry((row.field, row.stat.clone()))
             .or_insert(Merged {
                 value: row.value,
@@ -548,17 +529,11 @@ pub(crate) fn assemble_hours(
         };
         merged.count += 1;
     }
-    for row in directions {
-        let hour = hours.entry(hour_start(tz, row.time.to_utc())).or_default();
-        hour.bearing.get_or_insert_default().add(row.value);
-    }
-
     let mut last: HashMap<&'static str, f64> = HashMap::new();
     let mut records = Vec::new();
     for (hour_start, hour) in hours {
         let get = |field: &str, stat: &str| {
-            hour.stats
-                .get(&(field.to_string(), stat.to_string()))
+            hour.get(&(field.to_string(), stat.to_string()))
                 .map(|m| match stat {
                     "mean" => m.value / f64::from(m.count),
                     _ => m.value,
@@ -567,6 +542,10 @@ pub(crate) fn assemble_hours(
         let mut carried = |field: &'static str, value: Option<f64>| match value {
             Some(v) => *last.entry(field).insert_entry(v).get(),
             None => last.get(field).copied().unwrap_or(0.0),
+        };
+        let direction = match (get("winddir_east", "mean"), get("winddir_north", "mean")) {
+            (Some(east), Some(north)) => Some(Bearing { east, north }.mean()),
+            _ => None,
         };
         let hour_end = DateTime::from_timestamp(hour_start + 3600, 0).expect("a valid time");
         let time = hour_end.min(end);
@@ -579,7 +558,7 @@ pub(crate) fn assemble_hours(
             windspeedkph: carried("windspeedkph", get("windspeedkph", "mean")),
             windgustkph: carried("windgustkph", get("windgustkph", "max")),
             windgustmeankph: carried("windgustmeankph", get("windgustkph", "mean")),
-            winddir: carried("winddir", hour.bearing.map(|b| b.mean())),
+            winddir: carried("winddir", direction),
             rainratemm: carried("rainratemm", get("rainratemm", "mean")),
             rainmm: get("rainmm", "sum").unwrap_or(0.0),
             uv: carried("uv", get("uv", "mean")),
@@ -765,22 +744,12 @@ mod tests {
     }
 
     #[test]
-    fn local_hours_follow_half_hour_zones() {
-        // Adelaide is +10:30 in December, so its hours start at :30 UTC.
-        let tz = Zone::get("Australia/Adelaide").unwrap();
-        let t = utc("2026-12-07T01:10:00Z");
-        assert_eq!(hour_start(&tz, t), utc("2026-12-07T00:30:00Z").timestamp());
-        let utc_zone = Zone::get("UTC").unwrap();
-        assert_eq!(
-            hour_start(&utc_zone, t),
-            utc("2026-12-07T01:00:00Z").timestamp()
-        );
-    }
-
-    #[test]
     fn assembles_hours_carrying_readings_but_not_rain_or_extremes() {
-        let tz = Zone::get("UTC").unwrap();
         let (start, end) = (utc("2026-12-07T01:00:00Z"), utc("2026-12-07T03:20:00Z"));
+        // An hour's mean unit vector, from directions in degrees.
+        let east = |d: &[f64]| d.iter().map(|d| d.to_radians().sin()).sum::<f64>() / d.len() as f64;
+        let north =
+            |d: &[f64]| d.iter().map(|d| d.to_radians().cos()).sum::<f64>() / d.len() as f64;
         // Stamped with their hour's start.
         let stats = vec![
             // Ends at `start`, so only seeds the carried values.
@@ -797,15 +766,33 @@ mod tests {
             row("2026-12-07T02:00:00Z", "rainmm", "sum", 0.4),
             row("2026-12-07T02:00:00Z", "rainmm", "sum", 0.1),
             row("2026-12-07T03:00:00Z", "rainmm", "sum", 0.2),
-        ];
-        // Raw readings, any time in the hour.
-        let directions = vec![
-            row("2026-12-07T00:30:00Z", "winddir", "", 90.0),
+            row(
+                "2026-12-07T00:00:00Z",
+                "winddir_east",
+                "mean",
+                east(&[90.0]),
+            ),
+            row(
+                "2026-12-07T00:00:00Z",
+                "winddir_north",
+                "mean",
+                north(&[90.0]),
+            ),
             // Either side of north averages to north, not south.
-            row("2026-12-07T02:10:00Z", "winddir", "", 350.0),
-            row("2026-12-07T02:50:00Z", "winddir", "", 20.0),
+            row(
+                "2026-12-07T02:00:00Z",
+                "winddir_east",
+                "mean",
+                east(&[350.0, 20.0]),
+            ),
+            row(
+                "2026-12-07T02:00:00Z",
+                "winddir_north",
+                "mean",
+                north(&[350.0, 20.0]),
+            ),
         ];
-        let hours = assemble_hours(stats, directions, &tz, start, end);
+        let hours = assemble_hours(stats, start, end);
         let times: Vec<String> = hours.iter().map(|h| h.time.to_rfc3339()).collect();
         // Stamped with the hour's end; the unfinished hour with `end`.
         assert_eq!(
