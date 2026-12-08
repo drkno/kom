@@ -87,6 +87,8 @@ pub(crate) struct HourRecordFlux {
     pub(crate) humidityin: f64,
     pub(crate) windspeedkph: f64,
     pub(crate) windgustkph: f64,
+    /// The hour's mean gust: how gusty it typically was.
+    pub(crate) windgustmeankph: f64,
     pub(crate) winddir: f64,
     pub(crate) rainratemm: f64,
     /// Rain that fell in the hour.
@@ -115,6 +117,8 @@ pub(crate) struct HourRecordWithDerivedTypes {
     pub(crate) humidityin: f64,
     pub(crate) windspeedkph: f64,
     pub(crate) windgustkph: f64,
+    /// The hour's mean gust: how gusty it typically was.
+    pub(crate) windgustmeankph: f64,
     pub(crate) winddir: f64,
     pub(crate) rainratemm: f64,
     pub(crate) totalrainmm: f64,
@@ -209,6 +213,7 @@ impl Default for HourRecordFlux {
             humidityin: 0_f64,
             windspeedkph: 0_f64,
             windgustkph: 0_f64,
+            windgustmeankph: 0_f64,
             winddir: 0_f64,
             rainratemm: 0_f64,
             rainmm: 0_f64,
@@ -235,6 +240,7 @@ impl Default for HourRecordWithDerivedTypes {
             humidityin: 0_f64,
             windspeedkph: 0_f64,
             windgustkph: 0_f64,
+            windgustmeankph: 0_f64,
             winddir: 0_f64,
             rainratemm: 0_f64,
             totalrainmm: 0_f64,
@@ -260,6 +266,7 @@ impl From<HourRecordFlux> for HourRecordWithDerivedTypes {
         new_record.humidityin = flux_record.humidityin;
         new_record.windspeedkph = flux_record.windspeedkph;
         new_record.windgustkph = flux_record.windgustkph;
+        new_record.windgustmeankph = flux_record.windgustmeankph;
         new_record.winddir = flux_record.winddir;
         new_record.rainratemm = flux_record.rainratemm;
         new_record.totalrainmm = flux_record.rainmm;

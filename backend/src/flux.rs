@@ -440,6 +440,9 @@ pub(crate) fn build_range_flux(
             "humidity",
             "humidityin",
             "windspeedkph",
+            // The typical gust: on a gusty day the mean speed keeps falling
+            // back towards calm, so it understates how windy it felt.
+            "windgustkph",
             "rainratemm",
             "uv",
             "solarradiation",
@@ -447,7 +450,7 @@ pub(crate) fn build_range_flux(
         "mean",
         "mean",
     );
-    // An hour's gust is its strongest one; averaging would hide the peaks.
+    // An hour's peak gust is its strongest one.
     let gusts = hourly(&["windgustkph"], "max", "max");
     // Each hour's extremes, so daily highs, lows and peak UV are real
     // readings rather than the highest hourly average.
@@ -571,6 +574,7 @@ pub(crate) fn assemble_hours(
             humidityin: carried("humidityin", get("humidityin", "mean")),
             windspeedkph: carried("windspeedkph", get("windspeedkph", "mean")),
             windgustkph: carried("windgustkph", get("windgustkph", "max")),
+            windgustmeankph: carried("windgustmeankph", get("windgustkph", "mean")),
             winddir: carried("winddir", hour.bearing.map(|b| b.mean())),
             rainratemm: carried("rainratemm", get("rainratemm", "mean")),
             rainmm: get("rainmm", "sum").unwrap_or(0.0),
@@ -784,6 +788,7 @@ mod tests {
             row("2026-12-07T01:00:00Z", "humidity", "mean", 70.0),
             row("2026-12-07T01:00:00Z", "windgustkph", "max", 30.0),
             row("2026-12-07T01:00:00Z", "windgustkph", "max", 25.0),
+            row("2026-12-07T01:00:00Z", "windgustkph", "mean", 12.0),
             row("2026-12-07T02:00:00Z", "tempc", "mean", 22.0),
             row("2026-12-07T02:00:00Z", "rainmm", "sum", 0.4),
             row("2026-12-07T02:00:00Z", "rainmm", "sum", 0.1),
@@ -811,6 +816,7 @@ mod tests {
         assert_eq!(two.tempc, 20.0, "carried");
         assert_eq!(two.humidity, 65.0, "mean of both series");
         assert_eq!(two.windgustkph, 30.0, "strongest of both series");
+        assert_eq!(two.windgustmeankph, 12.0, "typical gust, not the peak");
         assert_eq!(two.rainmm, 0.0, "rain isn't carried");
         assert_eq!(two.tempcmax, None, "extremes aren't carried");
         assert!((two.winddir - 90.0).abs() < 1e-9, "carried");
@@ -818,6 +824,7 @@ mod tests {
         assert!((three.rainmm - 0.5).abs() < 1e-9, "both series' rain");
         assert!((three.winddir - 5.0).abs() < 1e-9, "{}", three.winddir);
         assert_eq!(three.solarradiation, 0.0, "nothing to carry");
+        assert_eq!(three.windgustmeankph, 12.0, "carried");
         assert_eq!(now.rainmm, 0.2);
         assert_eq!(now.tempc, 22.0);
     }

@@ -74,11 +74,14 @@ const METRICS: Metric[] = [
     },
     { key: 'rain', label: 'Rain', mainName: 'Rain', color: 'var(--c-rain)', unit: ' mm', places: 1, height: 64, zeroBase: true, main: r => r.totalrainmm },
     {
-        key: 'wind', label: 'Wind', mainName: 'Speed', color: 'var(--c-wind)', unit: ' kph', places: 0, height: 64, zeroBase: true,
-        legend: 'Speed · gusts (dashed)',
-        main: r => r.windspeedkph,
+        // Gusts, not the mean speed, are what wind feels like: on a gusty
+        // day the speed keeps dropping back towards calm between them.
+        key: 'wind', label: 'Wind', mainName: 'Typical gust', color: 'var(--c-wind)', unit: ' kph', places: 0, height: 64, zeroBase: true,
+        legend: 'Typical gust · speed (dotted) · peak gust (dashed)',
+        main: r => r.windgustmeankph,
         extras: (_sources, slot) => [
-            { name: 'Gusts', color: 'var(--c-wind)', unit: ' kph', places: 0, values: slot(r => r.windgustkph), dash: '3 3', width: 1.25 },
+            { name: 'Speed', color: 'var(--c-wind)', unit: ' kph', places: 0, values: slot(r => r.windspeedkph), dash: '1 2', width: 1.25 },
+            { name: 'Peak gust', color: 'var(--c-wind)', unit: ' kph', places: 0, values: slot(r => r.windgustkph), dash: '3 3', width: 1.25 },
         ],
     },
     {
@@ -121,7 +124,8 @@ const MetricLanes: React.FC<Props> = ({
                     value = headline[metric.key] as string;
                 } else if (summary === 'now') {
                     value = latest == null ? '--' : `${fmt(latest, metric.places)}${metric.unit}`;
-                    if (metric.key === 'wind' && latest != null) value += ` ${windName(latestWindDir)}`;
+                    // The main line is the typical gust, not the speed.
+                    if (metric.key === 'wind' && latest != null) value += ` gusts ${windName(latestWindDir)}`;
                 } else if (metric.key === 'rain') {
                     value = `${fmt(seriesSum(main), 1)} mm total`;
                 } else {

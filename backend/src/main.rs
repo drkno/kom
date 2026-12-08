@@ -900,6 +900,7 @@ mod tests {
             humidityin: 50.0,
             windspeedkph: 5.0,
             windgustkph: 9.0,
+            windgustmeankph: 7.0,
             winddir: 90.0,
             rainratemm: 0.0,
             rainmm,

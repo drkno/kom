@@ -19,7 +19,10 @@ export interface HourRecord {
   humidity?: number;
   humidityin?: number;
   windspeedkph?: number;
+  /** Strongest gust (in an hour: its peak). */
   windgustkph?: number;
+  /** An hour's mean gust: how gusty it typically was. */
+  windgustmeankph?: number;
   winddir?: number;
   rainratemm?: number;
   totalrainmm?: number;

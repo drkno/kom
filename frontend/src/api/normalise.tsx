@@ -31,6 +31,7 @@ export const normaliseHourRecord = (hourRecord: HourRecord): HourRecord => {
         humidityin: round(1, hourRecord.humidityin),
         windspeedkph: round(1, hourRecord.windspeedkph),
         windgustkph: round(1, hourRecord.windgustkph),
+        windgustmeankph: round(1, hourRecord.windgustmeankph),
         winddir: hourRecord.winddir,
         rainratemm: round(2, hourRecord.rainratemm),
         totalrainmm: round(2, hourRecord.totalrainmm),
