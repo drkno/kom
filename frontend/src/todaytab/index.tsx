@@ -44,7 +44,9 @@ const TodayTab: React.FC<{ today: TodayData; now: Temporal.Instant }> = ({ today
 
     // The last 24 hours in STEP-minute windows, the final slot being the
     // unfinished one up to `now`; moves forward as the page refreshes.
-    const span = { start: floorMinutes(now, STEP).subtract({ hours: 24 }), end: now };
+    // Slot i is the window ending at start + i steps, so the last one ends
+    // at the end of the window holding `now`.
+    const span = { start: floorMinutes(now, STEP).subtract({ minutes: (SLOTS - 2) * STEP }), end: now };
     const todayDate = now.toZonedDateTimeISO(zone).toPlainDate();
     const past = loadPastDataForRange(span.start, span.end, 'last24', STEP);
     // The table reads hours, so it has its own query, made only when shown.
