@@ -28,6 +28,7 @@ frontend/.env.local
 *.njsproj
 *.sln
 *.sw?
+.claude
 
 backend/target
 backend/.env
